@@ -8,6 +8,13 @@ export struct AdapterItem {
     up: bool,
 }
 
+export struct DeviceItem {
+    mac: string,
+    name: string,
+    detail: string,
+    blocked: bool,
+}
+
 global Theme {
     out property <bool> dark: Palette.color-scheme != ColorScheme.light;
     out property <color> bg: dark ? #0e1014 : #f3f5f9;
@@ -55,6 +62,11 @@ component Icon inherits Rectangle {
         width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
         commands: "M12 3 A9 9 0 1 0 12.01 3 Z M3 12 H21 M12 3 C8 8 8 16 12 21 M12 3 C16 8 16 16 12 21";
         stroke: root.tint; stroke-width: 1.8px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "device": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M8 3 H16 A2 2 0 0 1 18 5 V19 A2 2 0 0 1 16 21 H8 A2 2 0 0 1 6 19 V5 A2 2 0 0 1 8 3 Z M11 18 H13";
+        stroke: root.tint; stroke-width: 1.8px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
     }
     if root.kind == "pause": Path {
         width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
@@ -237,17 +249,159 @@ component AdapterPicker inherits Rectangle {
     }
 }
 
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    width: 46px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.checked ? Theme.brand : Theme.border;
+    animate background { duration: 120ms; }
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        y: 3px;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        background: #ffffff;
+        animate x { duration: 120ms; }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.checked = !root.checked; } }
+}
+
+/// Plain dropdown for a short list of strings.
+component Dropdown inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    height: 46px;
+    border-radius: 12px;
+    background: Theme.surface-hi;
+    border-width: 1.5px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            text: root.model[root.current];
+            font-size: 15px;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 22px;
+            y: (parent.height - self.height) / 2;
+            height: 22px;
+            Path {
+                width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+                commands: "M6 9 L12 15 L18 9";
+                stroke: Theme.dim; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+            }
+        }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { popup.show(); } }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 6px;
+        width: root.width;
+        height: root.model.length * 46px + 14px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: Theme.bg;
+            border-radius: 14px;
+            border-width: 1.5px;
+            border-color: Theme.brand.with-alpha(0.55);
+            VerticalLayout {
+                padding: 7px;
+                spacing: 2px;
+                for o[i] in root.model: Rectangle {
+                    height: 44px;
+                    border-radius: 10px;
+                    background: root.current == i ? Theme.brand.with-alpha(0.16) : transparent;
+                    Text {
+                        x: 12px;
+                        text: o;
+                        font-size: 14px;
+                        font-weight: root.current == i ? 700 : 400;
+                        color: root.current == i ? Theme.brand : Theme.text;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.current = i; popup.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DeviceRow inherits Rectangle {
+    in property <DeviceItem> item;
+    callback toggle-block();
+    height: 62px;
+    border-radius: 14px;
+    background: Theme.surface-hi;
+    border-width: 1px;
+    border-color: root.item.blocked ? Theme.bad.with-alpha(0.5) : Theme.border;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.item.blocked ? Theme.bad.with-alpha(0.16) : Theme.border.with-alpha(0.5);
+            Icon {
+                kind: "device";
+                tint: root.item.blocked ? Theme.bad : Theme.text;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.item.name; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; }
+            Text { text: root.item.detail; font-size: 11.5px; color: Theme.dim; overflow: elide; }
+        }
+        Rectangle {
+            width: 74px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            background: root.item.blocked ? Theme.ok.with-alpha(0.16) : Theme.bad.with-alpha(0.14);
+            Text {
+                text: root.item.blocked ? "Unblock" : "Block";
+                font-size: 12px;
+                font-weight: 700;
+                color: root.item.blocked ? Theme.ok : Theme.bad;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-block(); } }
+        }
+    }
+}
+
 component Input inherits Rectangle {
     in property <string> label;
     in property <string> placeholder;
     in-out property <string> text;
     in property <bool> enabled: true;
     in property <bool> secret: false;
+    in property <bool> numeric: false;
     in-out property <bool> revealed: false;
 
     VerticalLayout {
         spacing: 6px;
-        Text { text: root.label; font-size: 13px; font-weight: 600; color: Theme.text; }
+        if root.label != "": Text { text: root.label; font-size: 13px; font-weight: 600; color: Theme.text; }
         Rectangle {
             height: 46px;
             border-radius: 12px;
@@ -262,7 +416,7 @@ component Input inherits Rectangle {
                 height: parent.height;
                 vertical-alignment: center;
                 text <=> root.text;
-                input-type: (root.secret && !root.revealed) ? InputType.password : InputType.text;
+                input-type: (root.secret && !root.revealed) ? InputType.password : root.numeric ? InputType.number : InputType.text;
                 enabled: root.enabled;
                 font-size: 15px;
                 color: Theme.text;
@@ -347,6 +501,7 @@ component InfoRow inherits HorizontalLayout {
 
 export component MainWindow inherits Window {
     title: "Airhop";
+    icon: @image-url("../../../packaging/linux/airhop.png");
     min-width: 400px;
     min-height: 560px;
     preferred-width: 440px;
@@ -362,17 +517,27 @@ export component MainWindow inherits Window {
     in property <bool> busy;
     in property <string> active-ssid;
     in property <string> active-source;
+    in property <string> notice;
+    in property <[DeviceItem]> devices;
 
     // ---- user input ----
     in-out property <int> source-index: 0;
     in-out property <string> ssid: "airhop";
     in-out property <string> password: "@irh0pe@123";
     in-out property <int> security-index: 0;
+    in-out property <int> band-index: 0;
+    in-out property <string> channel-text;
+    in-out property <bool> hidden: false;
+    in-out property <string> max-clients-text;
+    in-out property <int> dns-index: 0;
+    in-out property <string> custom-dns;
+    in-out property <bool> advanced-open: false;
 
     callback start();
     callback stop();
     callback refresh();
     callback source-selected(int);
+    callback block-device(string, bool);
 
     property <bool> copied: false;
     property <bool> active: root.state-kind == "running" || root.state-kind == "paused" || root.state-kind == "starting";
@@ -587,6 +752,61 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                if !root.active && root.state-kind != "offline": Card {
+                    Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            Text { text: "Advanced settings"; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                Path {
+                                    width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+                                    commands: root.advanced-open ? "M6 15 L12 9 L18 15" : "M6 9 L12 15 L18 9";
+                                    stroke: Theme.dim; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+                                }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.advanced-open = !root.advanced-open; } }
+                    }
+                    if root.advanced-open: VerticalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Band"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                            Segmented { options: ["Auto", "2.4 GHz", "5 GHz"]; current <=> root.band-index; }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Input { label: "Channel"; placeholder: "Auto"; text <=> root.channel-text; numeric: true; }
+                            Caption { text: "If your Wi-Fi card is connected to a network while sharing, the hotspot must use that network's channel, whatever you choose here."; }
+                        }
+                        Input { label: "Maximum devices"; placeholder: "No limit"; text <=> root.max-clients-text; numeric: true; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text { text: "Hidden network"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                                Caption { text: "Devices must type the name to join."; }
+                            }
+                            Toggle { y: 4px; checked <=> root.hidden; }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "DNS for connected devices"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                            Dropdown {
+                                model: ["Standard (Cloudflare, Quad9)", "Block ads and trackers (AdGuard)", "Block malware (Cloudflare)", "Custom"];
+                                current <=> root.dns-index;
+                            }
+                            if root.dns-index == 3: Input { label: ""; placeholder: "e.g. 1.1.1.1, 9.9.9.9"; text <=> root.custom-dns; }
+                            Caption { text: "DNS filtering only works for devices that use the DNS server Airhop hands out."; }
+                        }
+                    }
+                }
+
                 // summary (running / paused)
                 if root.state-kind == "running" || root.state-kind == "paused": Card {
                     title: "CURRENT SESSION";
@@ -595,6 +815,22 @@ export component MainWindow inherits Window {
                     InfoRow { label: "Internet source"; value: root.active-source; }
                     Rectangle { height: 1px; background: Theme.border; }
                     InfoRow { label: "Status"; value: root.state-kind == "running" ? "Sharing" : "Paused — waiting for source"; }
+                    if root.notice != "": Caption { text: root.notice; }
+                }
+
+                if root.state-kind == "running" || root.state-kind == "paused": Card {
+                    title: "CONNECTED DEVICES (" + root.devices.length + ")";
+                    VerticalLayout {
+                        spacing: 8px;
+                        for d[i] in root.devices: DeviceRow {
+                            item: d;
+                            toggle-block => { root.block-device(d.mac, !d.blocked); }
+                        }
+                    }
+                    if root.devices.length == 0: Caption {
+                        text: "No devices yet. Join “" + root.active-ssid + "” from a phone or laptop.";
+                    }
+                    if root.devices.length > 0: Caption { text: "Blocking a device keeps it connected but cuts its internet access."; }
                 }
             }
         }

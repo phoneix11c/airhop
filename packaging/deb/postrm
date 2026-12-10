@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    case "$1" in
+    upgrade)
+        # Run the new binary (this ends a running hotspot).
+        systemctl try-restart airhop.service >/dev/null 2>&1 || true
+        ;;
+    esac
+fi
+exit 0

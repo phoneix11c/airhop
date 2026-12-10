@@ -78,6 +78,11 @@ impl HotspotConfig {
             if !(1..=196).contains(&ch) {
                 return Err("invalid channel".into());
             }
+            match self.band {
+                Band::Ghz2_4 if ch > 14 => return Err("channel is not a 2.4 GHz channel (use 1-14)".into()),
+                Band::Ghz5 if ch <= 14 => return Err("channel is not a 5 GHz channel (use 32 or higher)".into()),
+                _ => {}
+            }
         }
         if self.max_clients == Some(0) {
             return Err("max clients must be at least 1".into());
@@ -114,6 +119,23 @@ mod tests {
     #[test]
     fn accepts_valid() {
         assert!(ok().validate().is_ok());
+    }
+
+    #[test]
+    fn channel_must_match_band() {
+        let mut c = ok();
+        c.band = Band::Ghz5;
+        c.channel = Some(6);
+        assert!(c.validate().is_err());
+        c.channel = Some(36);
+        assert!(c.validate().is_ok());
+        c.band = Band::Ghz2_4;
+        assert!(c.validate().is_err());
+        c.channel = Some(11);
+        assert!(c.validate().is_ok());
+        c.band = Band::Auto;
+        c.channel = Some(149);
+        assert!(c.validate().is_ok());
     }
 
     #[test]

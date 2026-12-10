@@ -7,6 +7,7 @@ use airhop_core::{
     adapter::{Adapter, AdapterKind},
     backend::{Backend, BackendError},
     config::{valid_iface, HotspotConfig},
+    device::{valid_mac, Device},
 };
 use std::{
     fs,
@@ -76,6 +77,11 @@ pub struct LinuxBackend {
     vif_created: bool,
     ap_wired: bool,
     routed: bool,
+    /// Whether the kill switch currently blocks all hotspot traffic.
+    kill_blocked: bool,
+    /// Devices whose internet access the user switched off (lower-case MACs).
+    blocked_macs: std::collections::BTreeSet<String>,
+    notice: Option<String>,
 }
 
 impl LinuxBackend {
@@ -93,8 +99,9 @@ impl LinuxBackend {
         let _ = fs::remove_dir_all(RUN_DIR);
     }
 
-    fn apply_nft(&self, src: &str, blocked: bool) -> Result<(), BackendError> {
-        let rules = plan::nft_ruleset(AP_IF, src, blocked);
+    fn apply_nft(&mut self, src: &str, blocked: bool) -> Result<(), BackendError> {
+        let macs: Vec<String> = self.blocked_macs.iter().cloned().collect();
+        let rules = plan::nft_ruleset(AP_IF, src, blocked, &macs);
         let mut child = Command::new("nft")
             .args(["-f", "-"])
             .stdin(Stdio::piped())
@@ -104,6 +111,7 @@ impl LinuxBackend {
         child.stdin.take().ok_or_else(|| err("nft stdin"))?.write_all(rules.as_bytes()).map_err(err)?;
         let out = child.wait_with_output().map_err(err)?;
         if out.status.success() {
+            self.kill_blocked = blocked;
             Ok(())
         } else {
             Err(err(format!("nft: {}", String::from_utf8_lossy(&out.stderr).trim())))
@@ -171,6 +179,11 @@ impl LinuxBackend {
         if forced {
             eprintln!("note: this Wi-Fi card is already connected, AP forced to channel {channel}");
         }
+        self.notice = Some(if forced {
+            format!("Channel {channel}: the same as your connected Wi-Fi, because one card can only use one channel")
+        } else {
+            format!("Channel {channel}")
+        });
 
         fs::create_dir_all(RUN_DIR).map_err(err)?;
         fs::set_permissions(RUN_DIR, fs::Permissions::from_mode(0o700)).map_err(err)?;
@@ -243,6 +256,8 @@ impl Backend for LinuxBackend {
         }
         self.routed = false;
         self.ap_wired = false;
+        self.blocked_macs.clear();
+        self.notice = None;
         let _ = fs::remove_dir_all(RUN_DIR);
         Ok(())
     }
@@ -286,6 +301,54 @@ impl Backend for LinuxBackend {
     fn unblock_traffic(&mut self) -> Result<(), BackendError> {
         let src = self.cfg.as_ref().map(|c| c.source_adapter.clone()).ok_or_else(|| err("not started"))?;
         self.route_via(&src)
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice.clone()
+    }
+
+    fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
+        if !self.ap_wired {
+            return Ok(vec![]);
+        }
+        let stations = plan::parse_station_dump(&run("iw", &["dev", AP_IF, "station", "dump"])?);
+        let leases = plan::parse_leases(&fs::read_to_string(format!("{RUN_DIR}/dnsmasq.leases")).unwrap_or_default());
+        let mut devices: Vec<Device> = stations
+            .into_iter()
+            .map(|st| {
+                let lease = leases.iter().find(|(m, _, _)| *m == st.mac);
+                Device {
+                    ip: lease.map(|l| l.1.clone()),
+                    hostname: lease.and_then(|l| l.2.clone()),
+                    blocked: self.blocked_macs.contains(&st.mac),
+                    mac: st.mac,
+                    signal_dbm: st.signal_dbm,
+                    rx_bytes: st.rx_bytes,
+                    tx_bytes: st.tx_bytes,
+                    connected_secs: st.connected_secs,
+                }
+            })
+            .collect();
+        devices.sort_by(|a, b| a.mac.cmp(&b.mac)); // stable order for the UI
+        Ok(devices)
+    }
+
+    fn set_device_blocked(&mut self, mac: &str, blocked: bool) -> Result<(), BackendError> {
+        if !valid_mac(mac) {
+            return Err(err("invalid MAC address"));
+        }
+        let src = self.cfg.as_ref().map(|c| c.source_adapter.clone()).ok_or_else(|| err("not started"))?;
+        let mac = mac.to_lowercase();
+        let changed = if blocked { self.blocked_macs.insert(mac.clone()) } else { self.blocked_macs.remove(&mac) };
+        if changed {
+            let kill = self.kill_blocked;
+            if let Err(e) = self.apply_nft(&src, kill) {
+                // roll back so the in-memory list never disagrees with the firewall
+                if blocked { self.blocked_macs.remove(&mac); } else { self.blocked_macs.insert(mac); }
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }
 

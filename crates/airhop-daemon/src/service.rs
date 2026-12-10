@@ -1,12 +1,17 @@
 //! The service: owns the hotspot lifecycle and serves the local socket.
 
-use crate::{auth::Peer, controller, linux::monitor};
+use crate::{
+    auth::Peer,
+    controller::{self, Command, Observer},
+    linux::monitor,
+};
 use airhop_core::{
     backend::Backend,
     config::HotspotConfig,
     ipc::{Request, Response, StatusInfo, MAX_LINE},
     state::HotspotState,
 };
+use std::sync::mpsc::Sender;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
@@ -28,6 +33,23 @@ struct Inner {
     status: StatusInfo,
     stop: Option<Arc<AtomicBool>>,
     worker: Option<JoinHandle<()>>,
+    /// Present while a hotspot is running; carries device commands to the controller thread.
+    commands: Option<Sender<Command>>,
+}
+
+/// Writes what the controller reports into the shared status.
+struct StatusObserver(Arc<Mutex<Inner>>);
+
+impl Observer for StatusObserver {
+    fn state(&mut self, s: HotspotState) {
+        lock(&self.0).status.state = s;
+    }
+    fn notice(&mut self, n: Option<String>) {
+        lock(&self.0).status.notice = n;
+    }
+    fn log(&mut self, m: &str) {
+        lock(&self.0).status.message = Some(m.to_string());
+    }
 }
 
 #[derive(Clone)]
@@ -45,7 +67,7 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 impl Service {
     pub fn new(factory: BackendFactory, probe: LinkProbe, poll: Duration) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Inner { status: StatusInfo::stopped(), stop: None, worker: None })),
+            inner: Arc::new(Mutex::new(Inner { status: StatusInfo::stopped(), stop: None, worker: None, commands: None })),
             factory,
             probe,
             poll,
@@ -64,11 +86,15 @@ impl Service {
                 Err(e) => Response::Error(e.to_string()),
             },
             Request::GetStatus => Response::Status(self.status()),
-            Request::Start(_) | Request::Stop if !authorized() => {
+            Request::Start(_) | Request::Stop | Request::ListDevices | Request::SetDeviceBlocked { .. }
+                if !authorized() =>
+            {
                 Response::Error("not authorised to control the hotspot".into())
             }
             Request::Start(cfg) => self.start(cfg),
             Request::Stop => self.stop(),
+            Request::ListDevices => self.list_devices(),
+            Request::SetDeviceBlocked { mac, blocked } => self.set_device_blocked(mac, blocked),
         }
     }
 
@@ -86,6 +112,7 @@ impl Service {
         }
         let old_worker;
         let stop = Arc::new(AtomicBool::new(false));
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         {
             let mut g = lock(&self.inner);
             if matches!(g.status.state, HotspotState::Starting | HotspotState::Running | HotspotState::Paused(_)) {
@@ -96,8 +123,10 @@ impl Service {
                 ssid: Some(cfg.ssid.clone()),
                 source_adapter: Some(cfg.source_adapter.clone()),
                 message: None,
+                notice: None,
             };
             g.stop = Some(stop.clone());
+            g.commands = Some(cmd_tx);
             old_worker = g.worker.take();
         }
         if let Some(w) = old_worker {
@@ -113,20 +142,12 @@ impl Service {
             let mon = thread::spawn(move || monitor::watch_with(|| p2(&src), tx, &mon_stop, poll));
 
             let mut backend = factory();
-            let (i_state, i_msg) = (inner.clone(), inner.clone());
-            let res = controller::run(
-                &mut *backend,
-                &cfg,
-                up,
-                &rx,
-                &stop,
-                move |s| lock(&i_state).status.state = s,
-                move |m| lock(&i_msg).status.message = Some(m.to_string()),
-            );
+            let res = controller::run(&mut *backend, &cfg, up, &rx, &cmd_rx, &stop, &mut StatusObserver(inner.clone()));
             stop.store(true, Ordering::Relaxed);
             let _ = mon.join();
 
             let mut g = lock(&inner);
+            g.commands = None;
             match res {
                 Ok(()) => g.status = StatusInfo::stopped(),
                 Err(e) => {
@@ -151,8 +172,43 @@ impl Service {
         if let Some(w) = worker {
             let _ = w.join();
         }
-        lock(&self.inner).status = StatusInfo::stopped();
+        let mut g = lock(&self.inner);
+        g.commands = None;
+        g.status = StatusInfo::stopped();
         Response::Ok
+    }
+
+    fn commands(&self) -> Option<Sender<Command>> {
+        lock(&self.inner).commands.clone()
+    }
+
+    fn list_devices(&self) -> Response {
+        let Some(tx) = self.commands() else { return Response::Devices(vec![]) };
+        let (rt, rr) = mpsc::channel();
+        if tx.send(Command::ListDevices(rt)).is_err() {
+            return Response::Devices(vec![]); // hotspot is shutting down
+        }
+        match rr.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(d)) => Response::Devices(d),
+            Ok(Err(e)) => Response::Error(e),
+            Err(_) => Response::Devices(vec![]),
+        }
+    }
+
+    fn set_device_blocked(&self, mac: String, blocked: bool) -> Response {
+        if !airhop_core::device::valid_mac(&mac) {
+            return Response::Error("invalid MAC address".into());
+        }
+        let Some(tx) = self.commands() else { return Response::Error("the hotspot is not running".into()) };
+        let (rt, rr) = mpsc::channel();
+        if tx.send(Command::SetDeviceBlocked { mac, blocked, reply: rt }).is_err() {
+            return Response::Error("the hotspot is shutting down".into());
+        }
+        match rr.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Response::Ok,
+            Ok(Err(e)) => Response::Error(e),
+            Err(_) => Response::Error("timed out".into()),
+        }
     }
 }
 
@@ -258,7 +314,7 @@ mod tests {
     struct Harness {
         sock: std::path::PathBuf,
         stop: Arc<AtomicBool>,
-        calls: Arc<Mutex<Vec<&'static str>>>,
+        calls: Arc<Mutex<Vec<String>>>,
         link: Arc<AtomicBool>,
         server: Option<JoinHandle<()>>,
     }
@@ -379,5 +435,45 @@ mod tests {
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
         assert!(line.contains("too large"));
+    }
+
+    #[test]
+    fn devices_list_block_and_status_notice() {
+        let h = Harness::new(true, Mock::default());
+        // nothing running yet
+        assert!(matches!(h.call(&Request::ListDevices), Response::Devices(d) if d.is_empty()));
+        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }), Response::Error(_)));
+
+        h.call(&Request::Start(cfg()));
+        let s = h.wait_state(|s| s.state == HotspotState::Running);
+        assert_eq!(s.notice.as_deref(), Some("Channel 6"));
+
+        match h.call(&Request::ListDevices) {
+            Response::Devices(d) => {
+                assert_eq!(d.len(), 1);
+                assert_eq!(d[0].hostname.as_deref(), Some("phone"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }), Response::Ok));
+        // malformed MACs never reach the backend
+        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "x; drop".into(), blocked: true }), Response::Error(_)));
+        assert!(h.calls.lock().unwrap().contains(&"device aa:bb:cc:dd:ee:01 blocked=true".to_string()));
+        assert_eq!(h.calls.lock().unwrap().iter().filter(|c| c.starts_with("device")).count(), 1);
+
+        h.call(&Request::Stop);
+        let s = h.wait_state(|_| true);
+        assert_eq!(s.notice, None);
+        assert!(matches!(h.call(&Request::ListDevices), Response::Devices(d) if d.is_empty()));
+    }
+
+    #[test]
+    fn unauthorised_cannot_list_or_block_devices() {
+        let h = Harness::new(false, Mock::default());
+        assert!(matches!(h.call(&Request::ListDevices), Response::Error(m) if m.contains("not authorised")));
+        assert!(matches!(
+            h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }),
+            Response::Error(m) if m.contains("not authorised")
+        ));
     }
 }

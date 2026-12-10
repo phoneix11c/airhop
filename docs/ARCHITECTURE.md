@@ -47,3 +47,17 @@ per line; types in `airhop-core::ipc`).
   on start-up it removes anything a crashed run left behind.
 - Per-hotspot files live in `/run/airhop/ap` (mode 0700); the password is only written to
   the root-only hostapd config and is never logged.
+
+## Devices and settings
+- **Connected devices** come from the kernel (`iw dev ah0 station dump`: signal, bytes, time connected)
+  joined with the DHCP lease file (name, address). Both are read by the controller thread.
+- **Per-device blocking** adds the device's MAC to an `ether saddr { ... } drop` rule in the forward chain,
+  ahead of every accept rule, so it holds in the running and paused states alike. MACs are validated
+  strictly before they reach the firewall.
+- **One writer:** while a hotspot runs, a single controller thread owns the backend. The service sends it
+  commands (list devices, block a device) over a channel, so firewall changes are never concurrent.
+- **Notice:** the backend reports how the session was set up (for example, that the AP was forced onto the
+  Wi-Fi card's channel). It is shown in the GUI session card.
+- **Settings** are stored by the GUI, not the service, in `~/.config/airhop/settings.json` (mode 0600).
+  The service stays stateless apart from the running hotspot.
+

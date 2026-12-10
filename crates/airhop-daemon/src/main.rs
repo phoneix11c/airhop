@@ -24,8 +24,10 @@ fn main() {
         Some("--start") => start(&args[1..]),
         Some("--service") => service(&args[1..]),
         #[cfg(target_os = "linux")]
-        Some("--dump-nft") if args.len() == 4 => {
-            print!("{}", linux::plan::nft_ruleset(&args[1], &args[2], args[3] == "blocked"))
+        Some("--dump-nft") if args.len() == 4 || args.len() == 5 => {
+            // dev tool: --dump-nft AP SRC running|blocked [mac,mac]
+            let macs: Vec<String> = args.get(4).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default();
+            print!("{}", linux::plan::nft_ruleset(&args[1], &args[2], args[3] == "blocked", &macs))
         }
         _ => eprintln!("{USAGE}"),
     }
@@ -62,7 +64,18 @@ fn start(args: &[String]) {
 
     let mut backend = linux::apply::LinuxBackend::new();
     println!("starting \"{}\" sharing {} over {} (Ctrl-C to stop)", cfg.ssid, cfg.source_adapter, cfg.ap_adapter);
-    if let Err(e) = controller::run(&mut backend, &cfg, up, &rx, &stop, |_| {}, |m| println!("[airhop] {m}")) {
+    if let Err(e) = {
+        struct Console;
+        impl controller::Observer for Console {
+            fn state(&mut self, _: airhop_core::state::HotspotState) {}
+            fn notice(&mut self, _: Option<String>) {}
+            fn log(&mut self, m: &str) {
+                println!("[airhop] {m}");
+            }
+        }
+        let (_cmd_tx, cmd_rx) = mpsc::channel();
+        controller::run(&mut backend, &cfg, up, &rx, &cmd_rx, &stop, &mut Console)
+    } {
         eprintln!("error: {e}");
         std::process::exit(1);
     }

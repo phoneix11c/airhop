@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    # The service itself starts on demand, on the first connection to the socket.
+    systemctl enable --now airhop.socket >/dev/null 2>&1 || true
+fi
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+exit 0

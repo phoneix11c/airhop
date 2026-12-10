@@ -7,5 +7,6 @@ pub mod backend;
 #[cfg(unix)]
 pub mod client;
 pub mod config;
+pub mod device;
 pub mod ipc;
 pub mod state;

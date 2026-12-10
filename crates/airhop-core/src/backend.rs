@@ -1,4 +1,4 @@
-use crate::{adapter::Adapter, config::HotspotConfig};
+use crate::{adapter::Adapter, config::HotspotConfig, device::Device};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
@@ -18,4 +18,15 @@ pub trait Backend {
     /// Kill switch: drop all client traffic while keeping the AP up.
     fn block_traffic(&mut self) -> Result<(), BackendError>;
     fn unblock_traffic(&mut self) -> Result<(), BackendError>;
+    /// Short description of how the running hotspot was set up (e.g. the channel in use).
+    fn notice(&self) -> Option<String> {
+        None
+    }
+    fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
+        Ok(vec![])
+    }
+    /// Cut (or restore) one device's internet access without disconnecting it.
+    fn set_device_blocked(&mut self, _mac: &str, _blocked: bool) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("per-device control".into()))
+    }
 }

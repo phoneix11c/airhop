@@ -19,3 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
 airhop-core = { path = "crates/airhop-core" }
+
+[profile.release]
+# Smaller binaries for the packages; keeps normal unwinding so a panic never aborts the service.
+strip = true
+lto = "thin"

@@ -1,0 +1,15 @@
+Package: airhop
+Version: @VERSION@
+Section: net
+Priority: optional
+Architecture: @ARCH@
+Maintainer: Airhop contributors <noreply@airhop.invalid>
+Installed-Size: @SIZE@
+Depends: hostapd, dnsmasq-base, nftables, iw, iproute2, policykit-1 | polkitd, systemd, libfontconfig1, libfreetype6
+Recommends: libxkbcommon0, libgl1, libwayland-client0
+Description: Share one network connection as a Wi-Fi hotspot
+ Airhop shares one chosen network adapter (Ethernet, Wi-Fi, a VPN such as
+ OpenVPN or WireGuard, ...) as a Wi-Fi hotspot with your own name and
+ password. Only the chosen adapter's traffic is shared, and sharing pauses
+ automatically if that adapter's link goes down. Includes a desktop app, a
+ command-line tool and a background service.

@@ -35,14 +35,16 @@ Working today (Linux):
 - **Only the chosen adapter's traffic is shared**, enforced with policy routing and a firewall rule that drops everything else from the hotspot.
 - **Kill switch:** if the chosen adapter's link goes down, client traffic is blocked and resumes automatically when the link returns. The hotspot starts fail-closed too.
 - Your own hotspot name and password; WPA2, WPA3, or both.
+- Advanced settings: band (2.4/5 GHz), channel, hidden network, maximum number of devices, and the DNS servers handed to devices (standard, ad/tracker blocking, malware blocking, or your own).
+- **Connected devices:** a live list with each device's name, address and data used, and a **Block** button that cuts a device's internet access while it stays connected.
+- Remembers your settings between runs.
 - Works while the same Wi-Fi card is connected to a network (the hotspot uses that network's channel, see [Limitations](#limitations)).
-- Desktop GUI (Slint, light and dark theme) and a command-line tool.
-- Runs as a background service. The GUI and CLI never run as root, and the hotspot keeps working if the window is closed.
+- Desktop app (Slint, light and dark theme) with a launcher entry and icon, plus a command-line tool.
+- Runs as a background service that starts on demand. The GUI and CLI never run as root, and the hotspot keeps working if the window is closed.
+- `.rpm` and `.deb` packages.
 
-Planned: band and channel selection in the GUI, hidden SSID, client limit, DNS choice with ad/malware-blocking
-DNS, a list of connected devices with per-device controls and traffic, QR code joining, saved settings,
-`.deb`/`.rpm` packages, wired router mode, bridged and repeater modes, and the Windows and macOS ports. See the
-[roadmap](docs/ROADMAP.md).
+Planned: QR code joining, wired router mode, bridged and repeater modes, per-device speed limits, and the Windows and macOS
+ports. See the [roadmap](docs/ROADMAP.md).
 
 ## Requirements (Linux)
 
@@ -63,7 +65,29 @@ On Debian/Ubuntu (untested):
 sudo apt install hostapd dnsmasq nftables iw policykit-1 libfontconfig1-dev pkg-config
 ```
 
-## Install from source
+## Install
+
+### From a package
+
+Build the packages once (this needs `rpmbuild` for the `.rpm`; the `.deb` needs only `ar` and `tar`):
+
+```sh
+cargo build --release
+packaging/build-packages.sh          # writes to target/packaging/
+```
+
+Then install the one for your distribution. The package pulls in `hostapd`, `dnsmasq`, `nftables` and the other
+runtime dependencies:
+
+```sh
+sudo dnf install ./target/packaging/airhop-*.rpm       # Fedora / RHEL family
+sudo apt install ./target/packaging/airhop_*.deb       # Debian / Ubuntu (not yet tested)
+```
+
+The binaries link against the glibc of the machine that built them, so build on the oldest distribution you want to
+support. Packages are unsigned.
+
+### Directly from the source tree
 
 ```sh
 git clone <this repository>
@@ -73,23 +97,27 @@ cargo build --release
 sudo packaging/linux/install.sh
 ```
 
-The installer copies `airhop-daemon` and `airhop` to `/usr/bin`, installs the systemd units and the polkit
-policy, and enables `airhop.socket`. The service itself starts on demand the first time the GUI or CLI
-connects, so there is nothing to start by hand.
+The installer copies the programs to `/usr/bin`, installs the systemd units, the polkit policy, the launcher entry and
+the icon, and enables `airhop.socket`. The service itself starts on demand the first time the GUI or CLI connects, so
+there is nothing to start by hand.
 
-Run the GUI with `target/release/airhop-gui`.
+Open **Airhop** from your application menu, or run `airhop-gui`.
 
-To remove everything: `sudo packaging/linux/install.sh remove`.
+To remove everything: `sudo packaging/linux/install.sh remove` (or uninstall the package).
 
 ## Usage
 
 ### GUI
 
-Choose an internet source, enter a hotspot name and password, and press **Start hotspot**. The status ring
-and badge show whether sharing is on, paused, or failed.
+Choose an internet source, enter a hotspot name and password, and press **Start hotspot**. Open **Advanced settings**
+for band, channel, hidden network, device limit and DNS. The status ring and badge show whether sharing is on, paused,
+or failed. While the hotspot is on, the **Connected devices** card lists everyone who joined, and **Block** cuts one
+device off without disconnecting it.
 
 The GUI pre-fills a default hotspot name and password for convenience. **Change the password before using
 the hotspot anywhere other people could join it**, since the default is public in this repository.
+
+Your settings, including the password, are saved to `~/.config/airhop/settings.json`, readable only by you.
 
 ### Command line
 
@@ -97,12 +125,14 @@ the hotspot anywhere other people could join it**, since the default is public i
 airhop list                                  # show adapters
 airhop start --ssid MyHotspot --password 'a-good-password' --source tun0
 airhop status
+airhop devices                               # who is connected, and how much data they used
+airhop block aa:bb:cc:dd:ee:ff               # cut one device's internet access
+airhop unblock aa:bb:cc:dd:ee:ff
 airhop stop
 ```
 
 `airhop start` also accepts `--ap IFACE`, `--security wpa2|wpa3|mixed`, `--band 2.4|5|auto`, `--channel N`,
-`--hidden`, `--max-clients N`, `--country XX` and `--dns IP,IP`. The command line currently exposes more
-options than the GUI.
+`--hidden`, `--max-clients N`, `--country XX` and `--dns IP,IP`.
 
 ## How it works
 
@@ -122,6 +152,7 @@ Airhop is split into an unprivileged front end and a small privileged service:
 - The service creates its own virtual AP interface (`ah0`) and removes it, its firewall rules and its
   routes when it stops, or on the next start if it crashed.
 - Clients receive public DNS servers directly, so their DNS queries also travel through the chosen adapter.
+- Blocking a device adds a firewall rule for its MAC address; the device stays associated but nothing it sends is forwarded.
 - The password is written only to a root-only config file and is never logged.
 
 More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -153,7 +184,8 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `crates/airhop-daemon` | Privileged service and the Linux backend |
 | `crates/airhop-gui` | Slint desktop app |
 | `crates/airhop-cli` | `airhop` command-line client |
-| `packaging/linux` | systemd units, polkit policy, installer |
+| `packaging/linux` | systemd units, polkit policy, launcher entry, icon, dev installer |
+| `packaging/rpm`, `packaging/deb`, `packaging/build-packages.sh` | `.rpm` spec, `.deb` metadata and the package builder |
 | `docs` | Architecture, roadmap, screenshots |
 
 Run the tests with `cargo test --workspace`. Most of the logic, including the pause/resume policy and the service
@@ -161,7 +193,7 @@ over a real socket, is tested without root.
 
 ## Contributing
 
-Issues and pull requests are welcome. Windows and macOS backends and distribution packaging are the biggest
+Issues and pull requests are welcome. Windows and macOS backends, and testing on more distributions, are the biggest
 open areas.
 
 ## License

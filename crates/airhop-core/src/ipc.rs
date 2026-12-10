@@ -1,4 +1,4 @@
-use crate::{adapter::Adapter, config::HotspotConfig, state::HotspotState};
+use crate::{adapter::Adapter, config::HotspotConfig, device::Device, state::HotspotState};
 use serde::{Deserialize, Serialize};
 
 /// Wire protocol: one JSON object per line over a local socket.
@@ -13,6 +13,11 @@ pub enum Request {
     Start(HotspotConfig),
     /// Requires authorisation (polkit / root). Idempotent.
     Stop,
+    /// Devices connected to the running hotspot. Requires authorisation (device names and
+    /// addresses are not for every local user).
+    ListDevices,
+    /// Switch internet access on or off for one device (by MAC). Requires authorisation.
+    SetDeviceBlocked { mac: String, blocked: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,11 +27,13 @@ pub struct StatusInfo {
     pub source_adapter: Option<String>,
     /// Latest human-readable event or failure reason.
     pub message: Option<String>,
+    /// Stable information about the running session, e.g. which channel is used and why.
+    pub notice: Option<String>,
 }
 
 impl StatusInfo {
     pub fn stopped() -> Self {
-        Self { state: HotspotState::Stopped, ssid: None, source_adapter: None, message: None }
+        Self { state: HotspotState::Stopped, ssid: None, source_adapter: None, message: None, notice: None }
     }
 }
 
@@ -35,6 +42,7 @@ impl StatusInfo {
 pub enum Response {
     Adapters(Vec<Adapter>),
     Status(StatusInfo),
+    Devices(Vec<Device>),
     Ok,
     Error(String),
 }

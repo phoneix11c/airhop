@@ -1,34 +1,60 @@
 //! Pause/resume policy, generic over the backend so it can be tested with a mock.
+//! The controller owns the backend while a hotspot runs; the service talks to it through
+//! `Command`s, so there is exactly one thread touching the firewall at any time.
 
 use airhop_core::{
     backend::{Backend, BackendError},
     config::HotspotConfig,
+    device::Device,
     state::{Event, HotspotState},
 };
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     time::Duration,
 };
 
+/// Requests from the service that must run on the controller thread.
+pub enum Command {
+    ListDevices(Sender<Result<Vec<Device>, String>>),
+    SetDeviceBlocked { mac: String, blocked: bool, reply: Sender<Result<(), String>> },
+}
+
+/// Receives what the controller does. Implemented by the service (and by tests).
+pub trait Observer {
+    fn state(&mut self, s: HotspotState);
+    fn notice(&mut self, n: Option<String>);
+    fn log(&mut self, m: &str);
+}
+
 /// Starts the hotspot and runs until `stop` is set or the event channel closes.
-/// `source_up` is the initial link state of the source adapter. `report` is called on every
-/// state change and `log` for human-readable events. The backend is always stopped on exit,
-/// including on error, so a failed kill switch tears the hotspot down (fail closed).
+/// `source_up` is the initial link state of the source adapter. The backend is always stopped on
+/// exit, including on error, so a failed kill switch tears the hotspot down (fail closed).
 pub fn run<B: Backend + ?Sized>(
     b: &mut B,
     cfg: &HotspotConfig,
     source_up: bool,
     rx: &Receiver<Event>,
+    cmds: &Receiver<Command>,
     stop: &AtomicBool,
-    mut report: impl FnMut(HotspotState),
-    mut log: impl FnMut(&str),
+    obs: &mut dyn Observer,
 ) -> Result<(), BackendError> {
-    let result = run_inner(b, cfg, source_up, rx, stop, &mut report, &mut log);
+    let result = run_inner(b, cfg, source_up, rx, cmds, stop, obs);
     let stopped = b.stop_ap();
     result.and(stopped)
+}
+
+fn handle_command<B: Backend + ?Sized>(b: &mut B, c: Command) {
+    match c {
+        Command::ListDevices(reply) => {
+            let _ = reply.send(b.list_devices().map_err(|e| e.to_string()));
+        }
+        Command::SetDeviceBlocked { mac, blocked, reply } => {
+            let _ = reply.send(b.set_device_blocked(&mac, blocked).map_err(|e| e.to_string()));
+        }
+    }
 }
 
 fn run_inner<B: Backend + ?Sized>(
@@ -36,23 +62,24 @@ fn run_inner<B: Backend + ?Sized>(
     cfg: &HotspotConfig,
     source_up: bool,
     rx: &Receiver<Event>,
+    cmds: &Receiver<Command>,
     stop: &AtomicBool,
-    report: &mut impl FnMut(HotspotState),
-    log: &mut impl FnMut(&str),
+    obs: &mut dyn Observer,
 ) -> Result<(), BackendError> {
     let mut st = HotspotState::Stopped.next(Event::Start);
-    report(st);
+    obs.state(st);
     b.start_ap(cfg)?; // starts fail-closed (traffic blocked)
+    obs.notice(b.notice());
     st = st.next(Event::Started);
     let mut need_unblock = false;
     if source_up {
         b.unblock_traffic()?;
-        report(st);
-        log("running");
+        obs.state(st);
+        obs.log("running");
     } else {
         st = st.next(Event::SourceDown);
-        report(st);
-        log("source adapter is down: paused (AP up, traffic blocked)");
+        obs.state(st);
+        obs.log("source adapter is down: paused (AP up, traffic blocked)");
     }
 
     while !stop.load(Ordering::Relaxed) {
@@ -62,13 +89,16 @@ fn run_inner<B: Backend + ?Sized>(
                 b.block_traffic()?;
                 need_unblock = false;
                 st = st.next(Event::SourceDown);
-                report(st);
-                log("source adapter link down: paused");
+                obs.state(st);
+                obs.log("source adapter link down: paused");
             }
             Ok(Event::SourceUp) => need_unblock = true,
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        while let Ok(c) = cmds.try_recv() {
+            handle_command(b, c);
         }
         if need_unblock {
             // Retry each tick: route/gateway may not be ready right after link-up.
@@ -76,10 +106,10 @@ fn run_inner<B: Backend + ?Sized>(
                 Ok(()) => {
                     need_unblock = false;
                     st = st.next(Event::SourceUp);
-                    report(st);
-                    log("source adapter back: resumed");
+                    obs.state(st);
+                    obs.log("source adapter back: resumed");
                 }
-                Err(e) => log(&format!("resume failed, will retry: {e}")),
+                Err(e) => obs.log(&format!("resume failed, will retry: {e}")),
             }
         }
     }
@@ -94,7 +124,7 @@ pub mod tests {
 
     #[derive(Default, Clone)]
     pub struct Mock {
-        pub calls: Arc<Mutex<Vec<&'static str>>>,
+        pub calls: Arc<Mutex<Vec<String>>>,
         pub fail_unblock: u32,
         pub fail_start: bool,
     }
@@ -103,21 +133,21 @@ pub mod tests {
             Ok(vec![])
         }
         fn start_ap(&mut self, _: &HotspotConfig) -> Result<(), BackendError> {
-            self.calls.lock().unwrap().push("start");
+            self.calls.lock().unwrap().push("start".into());
             if self.fail_start {
                 return Err(BackendError::Other("boom".into()));
             }
             Ok(())
         }
         fn stop_ap(&mut self) -> Result<(), BackendError> {
-            self.calls.lock().unwrap().push("stop");
+            self.calls.lock().unwrap().push("stop".into());
             Ok(())
         }
         fn route_via(&mut self, _: &str) -> Result<(), BackendError> {
             Ok(())
         }
         fn block_traffic(&mut self) -> Result<(), BackendError> {
-            self.calls.lock().unwrap().push("block");
+            self.calls.lock().unwrap().push("block".into());
             Ok(())
         }
         fn unblock_traffic(&mut self) -> Result<(), BackendError> {
@@ -125,7 +155,29 @@ pub mod tests {
                 self.fail_unblock -= 1;
                 return Err(BackendError::Other("no route yet".into()));
             }
-            self.calls.lock().unwrap().push("unblock");
+            self.calls.lock().unwrap().push("unblock".into());
+            Ok(())
+        }
+        fn notice(&self) -> Option<String> {
+            Some("Channel 6".into())
+        }
+        fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
+            Ok(vec![Device {
+                mac: "aa:bb:cc:dd:ee:01".into(),
+                ip: Some("10.77.0.20".into()),
+                hostname: Some("phone".into()),
+                signal_dbm: Some(-50),
+                rx_bytes: 10,
+                tx_bytes: 20,
+                connected_secs: 5,
+                blocked: false,
+            }])
+        }
+        fn set_device_blocked(&mut self, mac: &str, blocked: bool) -> Result<(), BackendError> {
+            if !airhop_core::device::valid_mac(mac) {
+                return Err(BackendError::Other("invalid MAC address".into()));
+            }
+            self.calls.lock().unwrap().push(format!("device {mac} blocked={blocked}"));
             Ok(())
         }
     }
@@ -138,15 +190,32 @@ pub mod tests {
         }
     }
 
-    fn drive(source_up: bool, events: Vec<Event>, m: Mock) -> Vec<&'static str> {
+    /// Records everything the controller reports.
+    #[derive(Default)]
+    pub struct Recorder {
+        pub states: Vec<HotspotState>,
+        pub notices: Vec<Option<String>>,
+    }
+    impl Observer for Recorder {
+        fn state(&mut self, s: HotspotState) {
+            self.states.push(s);
+        }
+        fn notice(&mut self, n: Option<String>) {
+            self.notices.push(n);
+        }
+        fn log(&mut self, _: &str) {}
+    }
+
+    fn drive(source_up: bool, events: Vec<Event>, m: Mock) -> Vec<String> {
         let calls = m.calls.clone();
         let mut m = m;
         let (tx, rx) = mpsc::channel();
+        let (_ctx, crx) = mpsc::channel();
         for e in events {
             tx.send(e).unwrap();
         }
         drop(tx); // channel closes => controller stops and cleans up
-        let _ = run(&mut m, &cfg(), source_up, &rx, &AtomicBool::new(false), |_| {}, |_| {});
+        let _ = run(&mut m, &cfg(), source_up, &rx, &crx, &AtomicBool::new(false), &mut Recorder::default());
         let v = calls.lock().unwrap().clone();
         v
     }
@@ -169,15 +238,17 @@ pub mod tests {
     }
 
     #[test]
-    fn reports_state_changes() {
+    fn reports_state_changes_and_notice() {
         let mut m = Mock::default();
         let (tx, rx) = mpsc::channel();
+        let (_ctx, crx) = mpsc::channel();
         tx.send(Event::SourceDown).unwrap();
         drop(tx);
-        let mut states = vec![];
-        run(&mut m, &cfg(), true, &rx, &AtomicBool::new(false), |s| states.push(s), |_| {}).unwrap();
+        let mut rec = Recorder::default();
+        run(&mut m, &cfg(), true, &rx, &crx, &AtomicBool::new(false), &mut rec).unwrap();
         use HotspotState::*;
-        assert_eq!(states, [Starting, Running, Paused(airhop_core::state::PauseReason::SourceLinkDown)]);
+        assert_eq!(rec.states, [Starting, Running, Paused(airhop_core::state::PauseReason::SourceLinkDown)]);
+        assert_eq!(rec.notices, [Some("Channel 6".to_string())]);
     }
 
     #[test]
@@ -185,6 +256,7 @@ pub mod tests {
         let calls = Arc::new(Mutex::new(vec![]));
         let mut m = Mock { calls: calls.clone(), fail_unblock: 2, ..Default::default() };
         let (tx, rx) = mpsc::channel();
+        let (_ctx, crx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         tx.send(Event::SourceUp).unwrap();
@@ -193,9 +265,31 @@ pub mod tests {
             s2.store(true, Ordering::Relaxed);
         });
         // starts with the source down, then the link returns but the first 2 resumes fail
-        run(&mut m, &cfg(), false, &rx, &stop, |_| {}, |_| {}).unwrap();
+        run(&mut m, &cfg(), false, &rx, &crx, &stop, &mut Recorder::default()).unwrap();
         drop(tx);
         let v = calls.lock().unwrap().clone();
         assert_eq!(v, ["start", "unblock", "stop"]);
+    }
+
+    #[test]
+    fn device_commands_run_on_the_controller_thread() {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut m = Mock { calls: calls.clone(), ..Default::default() };
+        let (_tx, rx) = mpsc::channel();
+        let (ctx, crx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let (lt, lr) = mpsc::channel();
+        let (bt, br) = mpsc::channel();
+        ctx.send(Command::ListDevices(lt)).unwrap();
+        ctx.send(Command::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true, reply: bt }).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            s2.store(true, Ordering::Relaxed);
+        });
+        run(&mut m, &cfg(), true, &rx, &crx, &stop, &mut Recorder::default()).unwrap();
+        assert_eq!(lr.recv().unwrap().unwrap()[0].hostname.as_deref(), Some("phone"));
+        assert!(br.recv().unwrap().is_ok());
+        assert!(calls.lock().unwrap().contains(&"device aa:bb:cc:dd:ee:01 blocked=true".to_string()));
     }
 }

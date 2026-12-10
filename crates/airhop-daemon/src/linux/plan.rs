@@ -78,7 +78,7 @@ pub fn dnsmasq_conf(ap_if: &str, dns: &[String], run_dir: &str) -> String {
 /// Kill switch ruleset. `blocked` removes every accept and the NAT rule, so
 /// nothing from the hotspot can leave anywhere (AP stays up). When running,
 /// the only permitted path is `ap_if -> src_if`; there is no fallback route.
-pub fn nft_ruleset(ap_if: &str, src_if: &str, blocked: bool) -> String {
+pub fn nft_ruleset(ap_if: &str, src_if: &str, blocked: bool, blocked_macs: &[String]) -> String {
     let (fwd_accept, nat) = if blocked {
         (String::new(), String::new())
     } else {
@@ -93,19 +93,71 @@ pub fn nft_ruleset(ap_if: &str, src_if: &str, blocked: bool) -> String {
             ),
         )
     };
+    // Per-device switch: these devices stay associated but nothing they send is forwarded.
+    let mac_drop = if blocked_macs.is_empty() {
+        String::new()
+    } else {
+        format!("    iifname \"{ap_if}\" ether saddr {{ {} }} drop\n", blocked_macs.join(", "))
+    };
     format!(
         "table inet airhop\ndelete table inet airhop\ntable ip airhop_nat\ndelete table ip airhop_nat\n\
          table inet airhop {{\n  chain input {{\n    type filter hook input priority -10; policy accept;\n    \
          iifname \"{ap_if}\" udp dport 67 accept\n    iifname \"{ap_if}\" drop\n  }}\n  \
-         chain forward {{\n    type filter hook forward priority -10; policy accept;\n{fwd_accept}    \
+         chain forward {{\n    type filter hook forward priority -10; policy accept;\n{mac_drop}{fwd_accept}    \
          iifname \"{ap_if}\" drop\n    oifname \"{ap_if}\" drop\n  }}\n}}\n{nat}"
     )
+}
+
+/// One associated station as reported by `iw dev <ap> station dump`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Station {
+    pub mac: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub signal_dbm: Option<i32>,
+    pub connected_secs: u64,
+}
+
+pub fn parse_station_dump(out: &str) -> Vec<Station> {
+    let mut v: Vec<Station> = Vec::new();
+    for line in out.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Station ") {
+            let mac = rest.split_whitespace().next().unwrap_or("").to_lowercase();
+            v.push(Station { mac, ..Default::default() });
+        } else if let Some(cur) = v.last_mut() {
+            let num = |k: &str| t.strip_prefix(k).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok());
+            if let Some(n) = num("rx bytes:") {
+                cur.rx_bytes = n;
+            } else if let Some(n) = num("tx bytes:") {
+                cur.tx_bytes = n;
+            } else if let Some(n) = num("connected time:") {
+                cur.connected_secs = n;
+            } else if let Some(r) = t.strip_prefix("signal:") {
+                cur.signal_dbm = r.split_whitespace().next().and_then(|n| n.parse().ok());
+            }
+        }
+    }
+    v
+}
+
+/// dnsmasq lease file: `expiry mac ip hostname clientid` per line. Returns `(mac, ip, hostname)`.
+pub fn parse_leases(text: &str) -> Vec<(String, String, Option<String>)> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 {
+                return None;
+            }
+            let host = (f[3] != "*").then(|| f[3].to_string());
+            Some((f[1].to_lowercase(), f[2].to_string(), host))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use airhop_core::config::*;
 
     fn cfg() -> HotspotConfig {
         HotspotConfig {
@@ -165,7 +217,7 @@ mod tests {
 
     #[test]
     fn nft_running_allows_only_source() {
-        let s = nft_ruleset("ah0", "tun0", false);
+        let s = nft_ruleset("ah0", "tun0", false, &[]);
         assert!(s.contains("iifname \"ah0\" oifname \"tun0\" ip saddr 10.77.0.0/24 accept"));
         assert!(s.contains("masquerade"));
         // final catch-alls must come after the accept
@@ -176,8 +228,40 @@ mod tests {
 
     #[test]
     fn nft_blocked_has_no_accept_or_nat() {
-        let s = nft_ruleset("ah0", "tun0", true);
+        let s = nft_ruleset("ah0", "tun0", true, &[]);
         assert!(!s.contains("masquerade") && !s.contains("ip saddr"));
         assert!(s.contains("iifname \"ah0\" drop") && s.contains("oifname \"ah0\" drop"));
+    }
+
+    #[test]
+    fn nft_blocks_listed_devices_before_any_accept() {
+        let macs = vec!["aa:bb:cc:dd:ee:01".to_string(), "aa:bb:cc:dd:ee:02".to_string()];
+        let s = nft_ruleset("ah0", "tun0", false, &macs);
+        let drop = s.find("ether saddr { aa:bb:cc:dd:ee:01, aa:bb:cc:dd:ee:02 } drop").expect("mac drop rule");
+        let accept = s.find("ip saddr 10.77.0.0/24 accept").unwrap();
+        assert!(drop < accept, "device block must precede the accept rule");
+        // still applies while paused
+        assert!(nft_ruleset("ah0", "tun0", true, &macs).contains("ether saddr"));
+        assert!(!nft_ruleset("ah0", "tun0", false, &[]).contains("ether saddr"));
+    }
+
+    #[test]
+    fn parses_station_dump() {
+        let out = "Station 44:9b:C1:49:06:bc (on ah0)\n\tinactive time:\t40 ms\n\trx bytes:\t12345\n\trx packets:\t10\n\ttx bytes:\t67890\n\tsignal:  \t-52 [-52, -54] dBm\n\tconnected time:\t120 seconds\nStation 11:22:33:44:55:66 (on ah0)\n\trx bytes:\t1\n\ttx bytes:\t2\n";
+        let v = parse_station_dump(out);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], Station { mac: "44:9b:c1:49:06:bc".into(), rx_bytes: 12345, tx_bytes: 67890, signal_dbm: Some(-52), connected_secs: 120 });
+        assert_eq!(v[1].mac, "11:22:33:44:55:66");
+        assert_eq!(v[1].signal_dbm, None);
+        assert!(parse_station_dump("").is_empty());
+    }
+
+    #[test]
+    fn parses_dhcp_leases() {
+        let t = "1700000000 AA:BB:CC:DD:EE:01 10.77.0.23 pixel-8 01:aa:bb\n1700000001 aa:bb:cc:dd:ee:02 10.77.0.24 * *\nbroken line\n";
+        let l = parse_leases(t);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0], ("aa:bb:cc:dd:ee:01".into(), "10.77.0.23".into(), Some("pixel-8".into())));
+        assert_eq!(l[1].2, None);
     }
 }

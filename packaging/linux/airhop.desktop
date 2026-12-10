@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Airhop
+GenericName=Wi-Fi hotspot
+Comment=Share one network connection as a Wi-Fi hotspot
+Exec=airhop-gui
+Icon=airhop
+Terminal=false
+Categories=Network;
+Keywords=hotspot;wifi;tether;tethering;share;vpn;router;
+StartupWMClass=airhop
