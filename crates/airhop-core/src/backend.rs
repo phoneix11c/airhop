@@ -1,4 +1,4 @@
-use crate::{adapter::Adapter, config::HotspotConfig, device::Device};
+use crate::{adapter::Adapter, config::HotspotConfig, device::LiveDevice};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
@@ -22,7 +22,8 @@ pub trait Backend {
     fn notice(&self) -> Option<String> {
         None
     }
-    fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
+    /// Devices connected right now.
+    fn list_devices(&mut self) -> Result<Vec<LiveDevice>, BackendError> {
         Ok(vec![])
     }
     /// Cut (or restore) one device's internet access without disconnecting it.

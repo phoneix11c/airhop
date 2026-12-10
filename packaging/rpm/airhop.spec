@@ -15,6 +15,8 @@ Requires:       iw
 Requires:       iproute
 Requires:       polkit
 Requires:       systemd
+# lets Airhop name devices by maker (optional)
+Recommends:     hwdata
 
 %description
 Airhop shares one chosen network adapter (Ethernet, Wi-Fi, a VPN such as OpenVPN or

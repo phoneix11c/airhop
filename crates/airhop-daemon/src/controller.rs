@@ -5,7 +5,7 @@
 use airhop_core::{
     backend::{Backend, BackendError},
     config::HotspotConfig,
-    device::Device,
+    device::LiveDevice,
     state::{Event, HotspotState},
 };
 use std::{
@@ -18,7 +18,7 @@ use std::{
 
 /// Requests from the service that must run on the controller thread.
 pub enum Command {
-    ListDevices(Sender<Result<Vec<Device>, String>>),
+    ListDevices(Sender<Result<Vec<LiveDevice>, String>>),
     SetDeviceBlocked { mac: String, blocked: bool, reply: Sender<Result<(), String>> },
 }
 
@@ -32,6 +32,8 @@ pub trait Observer {
 /// Starts the hotspot and runs until `stop` is set or the event channel closes.
 /// `source_up` is the initial link state of the source adapter. The backend is always stopped on
 /// exit, including on error, so a failed kill switch tears the hotspot down (fail closed).
+/// `blocked` lists devices (MACs) whose access was switched off in an earlier session.
+#[allow(clippy::too_many_arguments)]
 pub fn run<B: Backend + ?Sized>(
     b: &mut B,
     cfg: &HotspotConfig,
@@ -40,8 +42,9 @@ pub fn run<B: Backend + ?Sized>(
     cmds: &Receiver<Command>,
     stop: &AtomicBool,
     obs: &mut dyn Observer,
+    blocked: &[String],
 ) -> Result<(), BackendError> {
-    let result = run_inner(b, cfg, source_up, rx, cmds, stop, obs);
+    let result = run_inner(b, cfg, source_up, rx, cmds, stop, obs, blocked);
     let stopped = b.stop_ap();
     result.and(stopped)
 }
@@ -65,10 +68,16 @@ fn run_inner<B: Backend + ?Sized>(
     cmds: &Receiver<Command>,
     stop: &AtomicBool,
     obs: &mut dyn Observer,
+    blocked: &[String],
 ) -> Result<(), BackendError> {
     let mut st = HotspotState::Stopped.next(Event::Start);
     obs.state(st);
     b.start_ap(cfg)?; // starts fail-closed (traffic blocked)
+    // Devices blocked in an earlier session stay blocked: apply before any traffic is allowed, and
+    // refuse to start if that fails (otherwise a blocked device could slip through).
+    for mac in blocked {
+        b.set_device_blocked(mac, true)?;
+    }
     obs.notice(b.notice());
     st = st.next(Event::Started);
     let mut need_unblock = false;
@@ -161,16 +170,16 @@ pub mod tests {
         fn notice(&self) -> Option<String> {
             Some("Channel 6".into())
         }
-        fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
-            Ok(vec![Device {
+        fn list_devices(&mut self) -> Result<Vec<LiveDevice>, BackendError> {
+            Ok(vec![LiveDevice {
                 mac: "aa:bb:cc:dd:ee:01".into(),
                 ip: Some("10.77.0.20".into()),
                 hostname: Some("phone".into()),
+                vendor_class: Some("android-dhcp-14".into()),
                 signal_dbm: Some(-50),
                 rx_bytes: 10,
                 tx_bytes: 20,
                 connected_secs: 5,
-                blocked: false,
             }])
         }
         fn set_device_blocked(&mut self, mac: &str, blocked: bool) -> Result<(), BackendError> {
@@ -215,7 +224,7 @@ pub mod tests {
             tx.send(e).unwrap();
         }
         drop(tx); // channel closes => controller stops and cleans up
-        let _ = run(&mut m, &cfg(), source_up, &rx, &crx, &AtomicBool::new(false), &mut Recorder::default());
+        let _ = run(&mut m, &cfg(), source_up, &rx, &crx, &AtomicBool::new(false), &mut Recorder::default(), &[]);
         let v = calls.lock().unwrap().clone();
         v
     }
@@ -245,7 +254,7 @@ pub mod tests {
         tx.send(Event::SourceDown).unwrap();
         drop(tx);
         let mut rec = Recorder::default();
-        run(&mut m, &cfg(), true, &rx, &crx, &AtomicBool::new(false), &mut rec).unwrap();
+        run(&mut m, &cfg(), true, &rx, &crx, &AtomicBool::new(false), &mut rec, &[]).unwrap();
         use HotspotState::*;
         assert_eq!(rec.states, [Starting, Running, Paused(airhop_core::state::PauseReason::SourceLinkDown)]);
         assert_eq!(rec.notices, [Some("Channel 6".to_string())]);
@@ -265,7 +274,7 @@ pub mod tests {
             s2.store(true, Ordering::Relaxed);
         });
         // starts with the source down, then the link returns but the first 2 resumes fail
-        run(&mut m, &cfg(), false, &rx, &crx, &stop, &mut Recorder::default()).unwrap();
+        run(&mut m, &cfg(), false, &rx, &crx, &stop, &mut Recorder::default(), &[]).unwrap();
         drop(tx);
         let v = calls.lock().unwrap().clone();
         assert_eq!(v, ["start", "unblock", "stop"]);
@@ -287,9 +296,33 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(600));
             s2.store(true, Ordering::Relaxed);
         });
-        run(&mut m, &cfg(), true, &rx, &crx, &stop, &mut Recorder::default()).unwrap();
+        run(&mut m, &cfg(), true, &rx, &crx, &stop, &mut Recorder::default(), &[]).unwrap();
         assert_eq!(lr.recv().unwrap().unwrap()[0].hostname.as_deref(), Some("phone"));
         assert!(br.recv().unwrap().is_ok());
         assert!(calls.lock().unwrap().contains(&"device aa:bb:cc:dd:ee:01 blocked=true".to_string()));
+    }
+
+    #[test]
+    fn remembered_blocks_are_applied_before_traffic_is_allowed() {
+        let mut m = Mock::default();
+        let calls = m.calls.clone();
+        let (tx, rx) = mpsc::channel();
+        let (_ctx, crx) = mpsc::channel();
+        drop(tx);
+        let blocked = vec!["aa:bb:cc:dd:ee:09".to_string()];
+        run(&mut m, &cfg(), true, &rx, &crx, &AtomicBool::new(false), &mut Recorder::default(), &blocked).unwrap();
+        let v = calls.lock().unwrap().clone();
+        assert_eq!(v, ["start", "device aa:bb:cc:dd:ee:09 blocked=true", "unblock", "stop"]);
+    }
+
+    #[test]
+    fn failing_to_apply_a_remembered_block_refuses_to_start() {
+        let mut m = Mock::default();
+        let calls = m.calls.clone();
+        let (_tx, rx) = mpsc::channel();
+        let (_ctx, crx) = mpsc::channel();
+        let blocked = vec!["not-a-mac".to_string()]; // the mock rejects invalid MACs
+        assert!(run(&mut m, &cfg(), true, &rx, &crx, &AtomicBool::new(false), &mut Recorder::default(), &blocked).is_err());
+        assert_eq!(calls.lock().unwrap().clone(), ["start", "stop"], "never unblocked");
     }
 }

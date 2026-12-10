@@ -13,11 +13,16 @@ pub enum Request {
     Start(HotspotConfig),
     /// Requires authorisation (polkit / root). Idempotent.
     Stop,
-    /// Devices connected to the running hotspot. Requires authorisation (device names and
-    /// addresses are not for every local user).
+    /// Every device the hotspot knows: connected now, and seen before (history). Requires
+    /// authorisation (device names and addresses are not for every local user).
     ListDevices,
     /// Switch internet access on or off for one device (by MAC). Requires authorisation.
+    /// Remembered across sessions, and works while the hotspot is stopped.
     SetDeviceBlocked { mac: String, blocked: bool },
+    /// Give a device a name of your own, or `None` to go back to the automatic name.
+    RenameDevice { mac: String, name: Option<String> },
+    /// Remove a device that is not connected from the history.
+    ForgetDevice { mac: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,8 +11,16 @@ export struct AdapterItem {
 export struct DeviceItem {
     mac: string,
     name: string,
+    /// Second line of the row.
     detail: string,
+    /// Several lines for the device dialog.
+    details: string,
+    /// Your own name for the device, or empty.
+    custom-name: string,
+    /// The automatic name (placeholder when renaming).
+    auto-name: string,
     blocked: bool,
+    online: bool,
 }
 
 global Theme {
@@ -67,6 +75,16 @@ component Icon inherits Rectangle {
         width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
         commands: "M8 3 H16 A2 2 0 0 1 18 5 V19 A2 2 0 0 1 16 21 H8 A2 2 0 0 1 6 19 V5 A2 2 0 0 1 8 3 Z M11 18 H13";
         stroke: root.tint; stroke-width: 1.8px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+    }
+    if root.kind == "sliders": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M4 7 H11 M15 7 H20 M4 17 H6 M10 17 H20 M13 4 V10 M8 14 V20";
+        stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "back": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M15 5 L8 12 L15 19";
+        stroke: root.tint; stroke-width: 2.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
     }
     if root.kind == "pause": Path {
         width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
@@ -341,12 +359,14 @@ component Dropdown inherits Rectangle {
 
 component DeviceRow inherits Rectangle {
     in property <DeviceItem> item;
+    callback open();
     callback toggle-block();
     height: 62px;
     border-radius: 14px;
     background: Theme.surface-hi;
     border-width: 1px;
     border-color: root.item.blocked ? Theme.bad.with-alpha(0.5) : Theme.border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -359,7 +379,7 @@ component DeviceRow inherits Rectangle {
             background: root.item.blocked ? Theme.bad.with-alpha(0.16) : Theme.border.with-alpha(0.5);
             Icon {
                 kind: "device";
-                tint: root.item.blocked ? Theme.bad : Theme.text;
+                tint: root.item.blocked ? Theme.bad : root.item.online ? Theme.text : Theme.dim;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
@@ -368,7 +388,21 @@ component DeviceRow inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text { text: root.item.name; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; }
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 7px; height: 7px; y: 6px; border-radius: 4px;
+                    background: root.item.online ? Theme.ok : Theme.dim.with-alpha(0.5);
+                }
+                Text {
+                    text: root.item.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: root.item.online ? Theme.text : Theme.dim;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
             Text { text: root.item.detail; font-size: 11.5px; color: Theme.dim; overflow: elide; }
         }
         Rectangle {
@@ -518,7 +552,12 @@ export component MainWindow inherits Window {
     in property <string> active-ssid;
     in property <string> active-source;
     in property <string> notice;
-    in property <[DeviceItem]> devices;
+    /// Connected now, and the history (seen before, not connected). Two lists so the layout has no gaps.
+    in property <[DeviceItem]> online-devices;
+    in property <[DeviceItem]> history-devices;
+    in-out property <DeviceItem> selected-device;
+    in-out property <string> rename-text;
+    in-out property <bool> device-dialog-open: false;
 
     // ---- user input ----
     in-out property <int> source-index: 0;
@@ -532,12 +571,23 @@ export component MainWindow inherits Window {
     in-out property <int> dns-index: 0;
     in-out property <string> custom-dns;
     in-out property <bool> advanced-open: false;
+    /// Editing settings while the hotspot runs.
+    in-out property <bool> show-settings: false;
+    in-out property <bool> confirm-open: false;
+    /// Snapshot of the form as it was when the running hotspot was started.
+    in-out property <string> applied-key;
 
     callback start();
     callback stop();
     callback refresh();
     callback source-selected(int);
     callback block-device(string, bool);
+    callback rename-device(string, string);
+    callback forget-device(string);
+    /// Settings page for a running hotspot.
+    callback open-settings();
+    callback discard-changes();
+    callback restart();
 
     property <bool> copied: false;
     property <bool> active: root.state-kind == "running" || root.state-kind == "paused" || root.state-kind == "starting";
@@ -572,6 +622,39 @@ export component MainWindow inherits Window {
     property <float> pulse: root.state-kind == "starting" ? 0.07 * (1 + Math.sin(animation-tick() / 1s * 1turn * 0.8)) : 0;
     /// Big ring while a session is live, compact when idle so the form fits on screen.
     property <length> ring: root.active ? 132px : 92px;
+    property <string> form-key: "" + root.source-index + "|" + root.ssid + "|" + root.password + "|" + root.security-index
+        + "|" + root.band-index + "|" + root.channel-text + "|" + (root.hidden ? "1" : "0") + "|" + root.max-clients-text
+        + "|" + root.dns-index + "|" + root.custom-dns;
+    property <bool> dirty: root.show-settings && root.applied-key != "" && root.applied-key != root.form-key;
+    property <bool> live: root.state-kind == "running" || root.state-kind == "paused";
+
+    function try-back() {
+        if (root.dirty) {
+            root.confirm-open = true;
+        } else {
+            root.show-settings = false;
+        }
+    }
+    function open-settings-page() {
+        if (root.applied-key == "") {
+            root.applied-key = root.form-key; // hotspot was already running: current form is the baseline
+        }
+        root.open-settings();
+        root.show-settings = true;
+    }
+    function apply-and-restart() {
+        root.applied-key = root.form-key;
+        root.confirm-open = false;
+        root.show-settings = false;
+        root.restart();
+    }
+    changed state-kind => {
+        if (!root.live) {
+            root.show-settings = false;
+            root.confirm-open = false;
+        }
+    }
+
     property <bool> can-act: root.state-kind != "offline" && root.state-kind != "starting" && !root.busy;
 
     // soft state-coloured glow behind the header
@@ -593,14 +676,39 @@ export component MainWindow inherits Window {
                 // header
                 HorizontalLayout {
                     spacing: 10px;
-                    Rectangle {
+                    if !root.show-settings: Rectangle {
                         width: 34px; height: 34px; border-radius: 10px;
                         background: @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
                         Icon { kind: "wifi"; tint: #ffffff; size: 20px;
                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
                     }
-                    Text { text: "Airhop"; font-size: 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    if !root.show-settings: Text { text: "Airhop"; font-size: 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    if root.show-settings: Rectangle {
+                        width: 34px; height: 34px; border-radius: 10px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Icon { kind: "back"; tint: Theme.text; size: 20px;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.try-back(); } }
+                    }
+                    if root.show-settings: Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
+                    if root.live && !root.show-settings: Rectangle {
+                        y: 1px;
+                        height: 32px;
+                        width: 104px;
+                        border-radius: 16px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 12px; spacing: 7px; alignment: center;
+                            Icon { kind: "sliders"; tint: Theme.text; size: 16px; y: (parent.height - self.height) / 2; }
+                            Text { text: "Settings"; font-size: 12.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-settings-page(); } }
+                    }
                     Rectangle {
                         y: 3px;
                         height: 28px;
@@ -617,8 +725,12 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // hero
-                VerticalLayout {
+                if root.show-settings: Caption {
+                    text: "Changes take effect when the hotspot restarts. Connected devices are disconnected for a few seconds.";
+                }
+
+                // hero (hidden on the settings page)
+                if !root.show-settings: VerticalLayout {
                     spacing: 8px;
                     padding-top: 6px;
                     HorizontalLayout {
@@ -723,7 +835,7 @@ export component MainWindow inherits Window {
                 }
 
                 // configuration (idle)
-                if !root.active && root.state-kind != "offline": Card {
+                if (!root.active || root.show-settings) && root.state-kind != "offline": Card {
                     title: "INTERNET SOURCE";
                     AdapterPicker {
                         model: root.adapters;
@@ -741,7 +853,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if !root.active && root.state-kind != "offline": Card {
+                if (!root.active || root.show-settings) && root.state-kind != "offline": Card {
                     title: "HOTSPOT";
                     Input { label: "Network name"; placeholder: "e.g. Airhop"; text <=> root.ssid; }
                     Input { label: "Password"; placeholder: "8 characters or more"; text <=> root.password; secret: true; }
@@ -752,7 +864,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if !root.active && root.state-kind != "offline": Card {
+                if (!root.active || root.show-settings) && root.state-kind != "offline": Card {
                     Rectangle {
                         height: 28px;
                         HorizontalLayout {
@@ -808,7 +920,7 @@ export component MainWindow inherits Window {
                 }
 
                 // summary (running / paused)
-                if root.state-kind == "running" || root.state-kind == "paused": Card {
+                if root.live && !root.show-settings: Card {
                     title: "CURRENT SESSION";
                     InfoRow { label: "Network name"; value: root.active-ssid; }
                     Rectangle { height: 1px; background: Theme.border; }
@@ -818,19 +930,34 @@ export component MainWindow inherits Window {
                     if root.notice != "": Caption { text: root.notice; }
                 }
 
-                if root.state-kind == "running" || root.state-kind == "paused": Card {
-                    title: "CONNECTED DEVICES (" + root.devices.length + ")";
+                // devices: connected now (while the hotspot runs) and the history
+                if root.live && !root.show-settings: Card {
+                    title: "CONNECTED NOW (" + root.online-devices.length + ")";
                     VerticalLayout {
                         spacing: 8px;
-                        for d[i] in root.devices: DeviceRow {
+                        for d[i] in root.online-devices: DeviceRow {
                             item: d;
+                            open => { root.selected-device = d; root.rename-text = d.custom-name; root.device-dialog-open = true; }
                             toggle-block => { root.block-device(d.mac, !d.blocked); }
                         }
                     }
-                    if root.devices.length == 0: Caption {
+                    if root.online-devices.length == 0: Caption {
                         text: "No devices yet. Join “" + root.active-ssid + "” from a phone or laptop.";
                     }
-                    if root.devices.length > 0: Caption { text: "Blocking a device keeps it connected but cuts its internet access."; }
+                    if root.online-devices.length > 0: Caption { text: "Tap a device to rename it. Blocking keeps it connected but cuts its internet access."; }
+                }
+
+                if (root.live || root.state-kind == "stopped" || root.state-kind == "failed") && !root.show-settings && root.history-devices.length > 0: Card {
+                    title: root.live ? "PREVIOUSLY CONNECTED (" + root.history-devices.length + ")" : "KNOWN DEVICES (" + root.history-devices.length + ")";
+                    VerticalLayout {
+                        spacing: 8px;
+                        for d[i] in root.history-devices: DeviceRow {
+                            item: d;
+                            open => { root.selected-device = d; root.rename-text = d.custom-name; root.device-dialog-open = true; }
+                            toggle-block => { root.block-device(d.mac, !d.blocked); }
+                        }
+                    }
+                    Caption { text: "Devices that joined before. Blocked devices stay blocked next time."; }
                 }
             }
         }
@@ -847,24 +974,180 @@ export component MainWindow inherits Window {
                 height: 52px;
                 border-radius: 14px;
                 background: !root.can-act ? Theme.surface-hi
+                    : root.show-settings ? (root.dirty ? @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%) : Theme.surface-hi)
                     : root.active ? Theme.bad.with-alpha(0.14)
                     : @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
-                border-width: root.active ? 1.5px : 0px;
+                border-width: (root.active && !root.show-settings) ? 1.5px : 0px;
                 border-color: Theme.bad;
                 opacity: act-ta.has-hover && root.can-act ? 0.92 : 1;
                 Text {
                     text: root.state-kind == "starting" ? "Starting…"
+                        : root.show-settings ? (root.dirty ? "Restart hotspot to apply" : "Done")
                         : root.active ? "Stop hotspot" : "Start hotspot";
                     font-size: 16px;
                     font-weight: 700;
-                    color: !root.can-act ? Theme.dim : root.active ? Theme.bad : #ffffff;
+                    color: !root.can-act ? Theme.dim
+                        : root.show-settings ? (root.dirty ? #ffffff : Theme.text)
+                        : root.active ? Theme.bad : #ffffff;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
                 act-ta := TouchArea {
                     enabled: root.can-act;
                     mouse-cursor: pointer;
-                    clicked => { if (root.active) { root.stop(); } else { root.start(); } }
+                    clicked => {
+                        if (root.show-settings) {
+                            if (root.dirty) { root.apply-and-restart(); } else { root.show-settings = false; }
+                        } else if (root.active) {
+                            root.stop();
+                        } else {
+                            root.applied-key = root.form-key;
+                            root.start();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // device details: rename, block, forget
+    if root.device-dialog-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #000000.with-alpha(0.6);
+        TouchArea { clicked => { root.device-dialog-open = false; } }
+        Rectangle {
+            width: min(root.width - 40px, 380px);
+            height: min(ddlg.preferred-height, root.height - 40px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea {} // swallow clicks so they don't dismiss the dialog
+            ddlg := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: root.selected-device.name; font-size: 18px; font-weight: 700; color: Theme.text; overflow: elide; }
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.surface-hi;
+                    VerticalLayout {
+                        padding: 12px;
+                        Text { text: root.selected-device.details; font-size: 12.5px; color: Theme.dim; wrap: word-wrap; }
+                    }
+                }
+                Input {
+                    label: "Name";
+                    placeholder: root.selected-device.auto-name;
+                    text <=> root.rename-text;
+                }
+                Caption { text: "Leave empty to use the automatic name."; }
+                Rectangle {
+                    height: 46px;
+                    border-radius: 12px;
+                    background: @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
+                    Text { text: "Save name"; font-size: 15px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.rename-device(root.selected-device.mac, root.rename-text);
+                            root.device-dialog-open = false;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 46px;
+                    border-radius: 12px;
+                    background: Theme.surface-hi;
+                    Text {
+                        text: root.selected-device.blocked ? "Restore internet access" : "Block internet access";
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: root.selected-device.blocked ? Theme.ok : Theme.bad;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.block-device(root.selected-device.mac, !root.selected-device.blocked);
+                            root.device-dialog-open = false;
+                        }
+                    }
+                }
+                if !root.selected-device.online: Rectangle {
+                    height: 40px;
+                    Text { text: "Forget this device"; font-size: 14px; font-weight: 600; color: Theme.bad; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.forget-device(root.selected-device.mac);
+                            root.device-dialog-open = false;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 40px;
+                    Text { text: "Close"; font-size: 14px; font-weight: 600; color: Theme.brand; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.device-dialog-open = false; } }
+                }
+            }
+        }
+    }
+
+    // "Apply your changes?" shown when leaving the settings page with unsaved edits
+    if root.confirm-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #000000.with-alpha(0.6);
+        TouchArea { clicked => { root.confirm-open = false; } }
+        Rectangle {
+            width: min(root.width - 48px, 360px);
+            height: dlg.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea {} // swallow clicks so they don't dismiss the dialog
+            dlg := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Apply your changes?"; font-size: 18px; font-weight: 700; color: Theme.text; }
+                Text {
+                    text: "The hotspot has to restart to use the new settings. Connected devices are disconnected for a few seconds.";
+                    font-size: 13px;
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 46px;
+                    border-radius: 12px;
+                    background: @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
+                    Text { text: "Restart now"; font-size: 15px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.apply-and-restart(); } }
+                }
+                Rectangle {
+                    height: 46px;
+                    border-radius: 12px;
+                    background: Theme.surface-hi;
+                    Text { text: "Discard changes"; font-size: 15px; font-weight: 600; color: Theme.bad; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.discard-changes();
+                            root.confirm-open = false;
+                            root.show-settings = false;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 40px;
+                    Text { text: "Keep editing"; font-size: 14px; font-weight: 600; color: Theme.brand; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.confirm-open = false; } }
                 }
             }
         }

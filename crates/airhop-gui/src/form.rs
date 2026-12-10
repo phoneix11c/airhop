@@ -94,13 +94,65 @@ pub fn fmt_bytes(n: u64) -> String {
     if v >= 100.0 { format!("{v:.0} {}", UNITS[u]) } else { format!("{v:.1} {}", UNITS[u]) }
 }
 
-/// `(name, detail)` shown for a connected device.
-pub fn device_label(d: &Device) -> (String, String) {
-    let name = d.hostname.clone().filter(|h| !h.is_empty()).unwrap_or_else(|| "Unknown device".into());
-    let mut parts = vec![d.ip.clone().unwrap_or_else(|| d.mac.clone())];
-    // From the device's point of view: it downloads what the hotspot sent to it.
-    parts.push(format!("↓ {}  ↑ {}", fmt_bytes(d.tx_bytes), fmt_bytes(d.rx_bytes)));
-    (name, parts.join(" · "))
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+pub fn fmt_ago(now: u64, then: u64) -> String {
+    let d = now.saturating_sub(then);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86399 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86400),
+    }
+}
+
+/// Everything the device list and the device dialog show for one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceText {
+    /// Name shown in the list (your name if you gave one).
+    pub name: String,
+    /// The automatic name, shown as the placeholder when renaming.
+    pub auto_name: String,
+    /// Your own name, or empty.
+    pub custom_name: String,
+    /// Second line of the list row.
+    pub detail: String,
+    /// Several lines for the device dialog.
+    pub details: String,
+}
+
+pub fn device_text(d: &Device, now: u64) -> DeviceText {
+    let auto = Device { custom_name: None, ..d.clone() }.display_name();
+    let traffic = |rx: u64, tx: u64| format!("↓ {}  ↑ {}", fmt_bytes(tx), fmt_bytes(rx));
+    // Connected: this connection's data and address. Offline: when it was last here, and its lifetime data.
+    let detail = if d.online {
+        format!("{} · {}", d.ip.clone().unwrap_or_else(|| d.mac.clone()), traffic(d.session_rx, d.session_tx))
+    } else {
+        format!("Seen {} · {}", fmt_ago(now, d.last_seen), traffic(d.total_rx, d.total_tx))
+    };
+    let maker = match (&d.vendor, d.private_mac) {
+        (Some(v), _) => airhop_core::device::short_vendor(v),
+        (None, true) => "unknown (the device uses a private address)".into(),
+        (None, false) => "unknown".into(),
+    };
+    let mut lines = vec![
+        format!("Status: {}", if d.online { "connected now" } else { "not connected" }),
+        format!("Address: {}", d.ip.clone().unwrap_or_else(|| "–".into())),
+        format!("MAC: {}", d.mac),
+        format!("Maker: {maker}"),
+    ];
+    if let Some(os) = &d.os_hint {
+        lines.push(format!("System: {os}"));
+    }
+    lines.push(format!("First seen: {}", fmt_ago(now, d.first_seen)));
+    lines.push(format!("Last seen: {}", if d.online { "now".to_string() } else { fmt_ago(now, d.last_seen) }));
+    lines.push(format!("Data, all time: {}", traffic(d.total_rx, d.total_tx)));
+    DeviceText {
+        name: d.display_name(),
+        auto_name: auto,
+        custom_name: d.custom_name.clone().unwrap_or_default(),
+        detail,
+        details: lines.join("\n"),
+    }
 }
 
 #[cfg(test)]
@@ -157,18 +209,46 @@ mod tests {
         assert_eq!(fmt_bytes(250_000_000_000), "250 GB");
     }
 
+    fn device(online: bool) -> Device {
+        Device {
+            mac: "aa:bb:cc:dd:ee:01".into(), online, ip: Some("10.77.0.20".into()), hostname: Some("pixel".into()),
+            session_rx: 2_000, session_tx: 5_000_000, total_rx: 3_000, total_tx: 9_000_000,
+            first_seen: 1_000, last_seen: 8_200, ..Default::default()
+        }
+    }
+
     #[test]
-    fn device_labels() {
-        let d = Device {
-            mac: "aa:bb:cc:dd:ee:01".into(), ip: Some("10.77.0.20".into()), hostname: Some("pixel".into()),
-            signal_dbm: None, rx_bytes: 2_000, tx_bytes: 5_000_000, connected_secs: 1, blocked: false,
-        };
-        let (n, detail) = device_label(&d);
-        assert_eq!(n, "pixel");
-        assert_eq!(detail, "10.77.0.20 · ↓ 5.0 MB  ↑ 2.0 KB");
-        let d2 = Device { hostname: None, ip: None, blocked: true, ..d };
-        let (n, detail) = device_label(&d2);
-        assert_eq!(n, "Unknown device");
-        assert!(detail.starts_with("aa:bb:cc:dd:ee:01"), "falls back to the MAC when there is no IP");
+    fn ago_formatting() {
+        assert_eq!(fmt_ago(100, 100), "just now");
+        assert_eq!(fmt_ago(100, 200), "just now", "clock skew never goes negative");
+        assert_eq!(fmt_ago(1000, 700), "5 min ago");
+        assert_eq!(fmt_ago(20_000, 8_000), "3 h ago");
+        assert_eq!(fmt_ago(300_000, 100), "3 days ago");
+    }
+
+    #[test]
+    fn connected_device_text() {
+        let t = device_text(&device(true), 8_200);
+        assert_eq!(t.name, "pixel");
+        assert_eq!(t.detail, "10.77.0.20 · ↓ 5.0 MB  ↑ 2.0 KB");
+        assert!(t.details.contains("Status: connected now") && t.details.contains("MAC: aa:bb:cc:dd:ee:01"));
+        assert!(t.details.contains("Data, all time: ↓ 9.0 MB  ↑ 3.0 KB"));
+    }
+
+    #[test]
+    fn history_device_text_uses_lifetime_data_and_last_seen() {
+        let t = device_text(&device(false), 8_200 + 7_200);
+        assert_eq!(t.detail, "Seen 2 h ago · ↓ 9.0 MB  ↑ 3.0 KB");
+        assert!(t.details.contains("Status: not connected"));
+    }
+
+    #[test]
+    fn custom_name_wins_but_the_automatic_name_is_kept_for_the_placeholder() {
+        let d = Device { custom_name: Some("Dad's phone".into()), ..device(true) };
+        let t = device_text(&d, 0);
+        assert_eq!((t.name.as_str(), t.auto_name.as_str(), t.custom_name.as_str()), ("Dad's phone", "pixel", "Dad's phone"));
+        let unknown = Device { hostname: None, ip: None, private_mac: true, ..device(true) };
+        assert_eq!(device_text(&unknown, 0).name, "Device with private address");
+        assert!(device_text(&unknown, 0).details.contains("private address"));
     }
 }

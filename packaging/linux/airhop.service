@@ -14,4 +14,7 @@ KillMode=control-group
 # SIGTERM makes the daemon stop the hotspot and remove its firewall rules/routes first
 TimeoutStopSec=15
 ProtectHome=yes
+# /var/lib/airhop, root-only: remembered devices (names, blocks, history)
+StateDirectory=airhop
+StateDirectoryMode=0700
 PrivateTmp=yes

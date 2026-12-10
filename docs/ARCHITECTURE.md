@@ -61,3 +61,17 @@ per line; types in `airhop-core::ipc`).
 - **Settings** are stored by the GUI, not the service, in `~/.config/airhop/settings.json` (mode 0600).
   The service stays stateless apart from the running hotspot.
 
+## Device history and names
+- The **service** owns the history (`airhop-daemon/src/devices.rs`), not the GUI, so it keeps recording when
+  the window is closed. It is stored in `/var/lib/airhop/devices.json` (systemd `StateDirectory=airhop`,
+  mode 0700, file 0600), written atomically; counters are written at most once a minute, everything else
+  immediately. It holds at most 500 devices; the oldest unnamed, unblocked ones are dropped first.
+- Each poll, the live list from the controller is **merged** into the history. Lifetime data use grows by
+  the increment since the last look; a smaller counter means the device reconnected.
+- **Names** come from, in order: the name you gave, the DHCP hostname, the maker (IEEE vendor list from
+  `hwdata`/`ieee-data`, skipped for random "private" addresses) or the operating system guessed from the DHCP
+  vendor class, then a fallback. dnsmasq runs with `--log-dhcp`; the log is parsed (tolerantly, by transaction
+  id) for the vendor class and client-provided name.
+- **Blocks are remembered.** They are stored with the device and applied after the access point is up but
+  before any traffic is allowed; if one cannot be applied the hotspot refuses to start.
+

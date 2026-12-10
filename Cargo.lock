@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-cli"
-version = "0.1.0"
+version = "1.0.4"
 dependencies = [
  "airhop-core",
  "serde_json",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-core"
-version = "0.1.0"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -174,17 +174,18 @@ dependencies = [
 
 [[package]]
 name = "airhop-daemon"
-version = "0.1.0"
+version = "1.0.4"
 dependencies = [
  "airhop-core",
  "ctrlc",
  "libc",
+ "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "airhop-gui"
-version = "0.1.0"
+version = "1.0.4"
 dependencies = [
  "airhop-core",
  "serde",

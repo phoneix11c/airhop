@@ -7,7 +7,7 @@ use airhop_core::{
     adapter::{Adapter, AdapterKind},
     backend::{Backend, BackendError},
     config::{valid_iface, HotspotConfig},
-    device::{valid_mac, Device},
+    device::{valid_mac, LiveDevice},
 };
 use std::{
     fs,
@@ -58,6 +58,19 @@ fn write_private(path: &str, content: &str) -> Result<(), BackendError> {
         .open(path)
         .map_err(err)?;
     f.write_all(content.as_bytes()).map_err(err)
+}
+
+/// The last `max` bytes of a file, as text (a long-running hotspot's log can get large).
+fn read_tail(path: &str, max: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > max && f.seek(SeekFrom::Start(len - max)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.take(max).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 fn regulatory_country() -> Option<String> {
@@ -307,20 +320,24 @@ impl Backend for LinuxBackend {
         self.notice.clone()
     }
 
-    fn list_devices(&mut self) -> Result<Vec<Device>, BackendError> {
+    fn list_devices(&mut self) -> Result<Vec<LiveDevice>, BackendError> {
         if !self.ap_wired {
             return Ok(vec![]);
         }
         let stations = plan::parse_station_dump(&run("iw", &["dev", AP_IF, "station", "dump"])?);
         let leases = plan::parse_leases(&fs::read_to_string(format!("{RUN_DIR}/dnsmasq.leases")).unwrap_or_default());
-        let mut devices: Vec<Device> = stations
+        // What each device told dnsmasq about itself when it joined (best effort).
+        let announced = plan::parse_dhcp_log(&read_tail(&format!("{RUN_DIR}/dnsmasq-dhcp.log"), 256 * 1024));
+        let devices = stations
             .into_iter()
             .map(|st| {
                 let lease = leases.iter().find(|(m, _, _)| *m == st.mac);
-                Device {
+                let hint = announced.get(&st.mac);
+                LiveDevice {
                     ip: lease.map(|l| l.1.clone()),
-                    hostname: lease.and_then(|l| l.2.clone()),
-                    blocked: self.blocked_macs.contains(&st.mac),
+                    // the lease file has the hostname; the log covers clients that gave a name too late
+                    hostname: lease.and_then(|l| l.2.clone()).or_else(|| hint.and_then(|h| h.1.clone())),
+                    vendor_class: hint.and_then(|h| h.0.clone()),
                     mac: st.mac,
                     signal_dbm: st.signal_dbm,
                     rx_bytes: st.rx_bytes,
@@ -329,7 +346,6 @@ impl Backend for LinuxBackend {
                 }
             })
             .collect();
-        devices.sort_by(|a, b| a.mac.cmp(&b.mac)); // stable order for the UI
         Ok(devices)
     }
 

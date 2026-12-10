@@ -19,11 +19,24 @@ fn usage() -> String {
   status               show hotspot state
   start {HOTSPOT_OPTIONS}
   stop                 stop the hotspot
-  devices              show connected devices
+  --version            show the version
+  devices              show connected devices and the ones seen before
+  rename MAC NAME...   give a device a name (use `rename MAC --reset` to go back to the automatic name)
+  forget MAC           remove a device that is not connected from the history
   block MAC            cut a device's internet access (it stays connected)
   unblock MAC          restore a device's internet access
 The socket defaults to {LINUX_SOCKET_PATH} (or $AIRHOP_SOCKET)."
     )
+}
+
+fn ago(now: u64, then: u64) -> String {
+    let d = now.saturating_sub(then);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86399 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86400),
+    }
 }
 
 fn human_bytes(n: u64) -> String {
@@ -77,6 +90,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let rest = &args[1..];
 
     match cmd.as_str() {
+        "-V" | "--version" | "version" => {
+            println!("airhop {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -106,27 +123,61 @@ fn run(args: Vec<String>) -> Result<(), String> {
         },
         "devices" => match Client::connect(&socket)?.call(&Request::ListDevices)? {
             Response::Devices(list) if list.is_empty() => {
-                println!("no devices connected");
+                println!("no devices known yet");
                 Ok(())
             }
             Response::Devices(list) => {
-                println!("{:<18} {:<15} {:<20} {:>10} {:>10}  STATE", "MAC", "IP", "NAME", "DOWN", "UP");
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                println!("{:<18} {:<30} {:<15} {:<22} {:>10} {:>10}", "MAC", "NAME", "IP", "STATE", "DOWN", "UP");
                 for d in list {
+                    let state = match (d.online, d.blocked) {
+                        (true, false) => "connected".to_string(),
+                        (true, true) => "connected, BLOCKED".to_string(),
+                        (false, b) => format!("seen {}{}", ago(now, d.last_seen), if b { ", BLOCKED" } else { "" }),
+                    };
                     println!(
-                        "{:<18} {:<15} {:<20} {:>10} {:>10}  {}",
+                        "{:<18} {:<30} {:<15} {:<22} {:>10} {:>10}",
                         d.mac,
+                        d.display_name().chars().take(30).collect::<String>(),
                         d.ip.as_deref().unwrap_or("-"),
-                        d.hostname.as_deref().unwrap_or("-"),
-                        human_bytes(d.tx_bytes),
-                        human_bytes(d.rx_bytes),
-                        if d.blocked { "BLOCKED" } else { "ok" }
+                        state,
+                        human_bytes(d.total_tx),
+                        human_bytes(d.total_rx),
                     );
                 }
+                println!("(DOWN and UP are totals over all connections)");
                 Ok(())
             }
             Response::Error(e) => Err(e),
             _ => Err("unexpected reply".into()),
         },
+        "rename" => {
+            let [mac, name @ ..] = rest else { return Err(usage()) };
+            let name = match name {
+                [] => return Err(usage()),
+                [flag] if flag == "--reset" => None,
+                words => Some(words.join(" ")),
+            };
+            match Client::connect(&socket)?.call(&Request::RenameDevice { mac: mac.clone(), name })? {
+                Response::Ok => {
+                    println!("renamed {mac}");
+                    Ok(())
+                }
+                Response::Error(e) => Err(e),
+                _ => Err("unexpected reply".into()),
+            }
+        }
+        "forget" => {
+            let [mac] = rest else { return Err(usage()) };
+            match Client::connect(&socket)?.call(&Request::ForgetDevice { mac: mac.clone() })? {
+                Response::Ok => {
+                    println!("forgot {mac}");
+                    Ok(())
+                }
+                Response::Error(e) => Err(e),
+                _ => Err("unexpected reply".into()),
+            }
+        }
         "block" | "unblock" => {
             let [mac] = rest else { return Err(usage()) };
             let req = Request::SetDeviceBlocked { mac: mac.clone(), blocked: cmd == "block" };

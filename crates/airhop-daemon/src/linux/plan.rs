@@ -71,7 +71,8 @@ pub fn dnsmasq_conf(ap_if: &str, dns: &[String], run_dir: &str) -> String {
         "port=0\ninterface={ap_if}\nbind-interfaces\n\
          dhcp-range=10.77.0.10,10.77.0.250,255.255.255.0,12h\n\
          dhcp-option=option:router,{GATEWAY}\ndhcp-option=option:dns-server,{dns_list}\n\
-         dhcp-leasefile={run_dir}/dnsmasq.leases\npid-file={run_dir}/dnsmasq.pid\n"
+         dhcp-leasefile={run_dir}/dnsmasq.leases\npid-file={run_dir}/dnsmasq.pid\n\
+         log-dhcp\nlog-facility={run_dir}/dnsmasq-dhcp.log\n"
     )
 }
 
@@ -153,6 +154,58 @@ pub fn parse_leases(text: &str) -> Vec<(String, String, Option<String>)> {
             Some((f[1].to_lowercase(), f[2].to_string(), host))
         })
         .collect()
+}
+
+/// What dnsmasq's `--log-dhcp` output says about each device, keyed by MAC:
+/// `(vendor class, name the client provided)`. Lines belonging to one exchange share a transaction
+/// id, e.g. `... 2150124524 DHCPDISCOVER(ah0) aa:bb:..`, `... 2150124524 vendor class: android-dhcp-14`.
+/// Unknown or missing lines are simply skipped, so a different dnsmasq version degrades to "no hint".
+pub fn parse_dhcp_log(text: &str) -> std::collections::HashMap<String, (Option<String>, Option<String>)> {
+    use std::collections::HashMap;
+    enum Ev {
+        Mac,
+        Vendor(String),
+        Name(String),
+    }
+    fn clean(s: &str) -> Option<String> {
+        let t: String = s.chars().filter(|c| !c.is_control()).take(64).collect();
+        let t = t.trim().to_string();
+        (!t.is_empty()).then_some(t)
+    }
+    // pass 1: what each transaction id said, in log order
+    let mut events: Vec<(&str, Ev)> = Vec::new();
+    let mut mac_of: HashMap<&str, String> = HashMap::new();
+    for line in text.lines() {
+        let body = line.split_once("]: ").map(|(_, b)| b).unwrap_or(line).trim();
+        let Some((xid, rest)) = body.split_once(' ') else { continue };
+        if xid.is_empty() || !xid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let rest = rest.trim();
+        if rest.starts_with("DHCP") {
+            let mac = rest.split_whitespace().last().map(str::to_lowercase);
+            if let Some(mac) = mac.filter(|m| airhop_core::device::valid_mac(m)) {
+                mac_of.insert(xid, mac.clone());
+                events.push((xid, Ev::Mac));
+            }
+        } else if let Some(v) = rest.strip_prefix("vendor class:").and_then(clean) {
+            events.push((xid, Ev::Vendor(v)));
+        } else if let Some(n) = rest.strip_prefix("client provides name:").and_then(clean) {
+            events.push((xid, Ev::Name(n)));
+        }
+    }
+    // pass 2: attach vendor/name to the device of the same exchange; later exchanges win
+    let mut out: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for (xid, ev) in events {
+        let Some(mac) = mac_of.get(xid) else { continue };
+        let e = out.entry(mac.clone()).or_default();
+        match ev {
+            Ev::Vendor(v) => e.0 = Some(v),
+            Ev::Name(n) => e.1 = Some(n),
+            Ev::Mac => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -263,5 +316,34 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[0], ("aa:bb:cc:dd:ee:01".into(), "10.77.0.23".into(), Some("pixel-8".into())));
         assert_eq!(l[1].2, None);
+    }
+
+    #[test]
+    fn parses_dhcp_log_by_exchange() {
+        let log = "\
+Dec 11 03:33:14 dnsmasq-dhcp[7]: 11 available DHCP range: 10.77.0.10 -- 10.77.0.250\n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 DHCPDISCOVER(ah0) AA:BB:CC:11:22:01 \n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 tags: ah0\n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 DHCPOFFER(ah0) 10.77.0.23 aa:bb:cc:11:22:01 \n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 requested options: 1:netmask, 3:router\n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 vendor class: android-dhcp-14\n\
+Dec 11 03:33:20 dnsmasq-dhcp[7]: 2150124524 client provides name: Pixel-8\n\
+Dec 11 03:34:00 dnsmasq-dhcp[7]: 99 vendor class: MSFT 5.0\n\
+Dec 11 03:34:00 dnsmasq-dhcp[7]: 99 DHCPREQUEST(ah0) 10.77.0.24 02:bb:cc:11:22:02 \n\
+Dec 11 03:34:05 dnsmasq-dhcp[7]: 5 DHCPDISCOVER(ah0) aa:bb:cc:11:22:03 \n\
+garbage line without an id\n\
+Dec 11 03:34:06 dnsmasq-dhcp[7]: notanumber vendor class: x\n";
+        let m = parse_dhcp_log(log);
+        assert_eq!(m["aa:bb:cc:11:22:01"], (Some("android-dhcp-14".into()), Some("Pixel-8".into())));
+        assert_eq!(m["02:bb:cc:11:22:02"], (Some("MSFT 5.0".into()), None)); // vendor line came before the DHCP line
+        assert_eq!(m["aa:bb:cc:11:22:03"], (None, None));
+        assert_eq!(m.len(), 3);
+        assert!(parse_dhcp_log("").is_empty());
+    }
+
+    #[test]
+    fn dnsmasq_logs_dhcp_for_naming() {
+        let s = dnsmasq_conf("ah0", &[], "/run/airhop/ap");
+        assert!(s.contains("log-dhcp\n") && s.contains("log-facility=/run/airhop/ap/dnsmasq-dhcp.log\n"));
     }
 }

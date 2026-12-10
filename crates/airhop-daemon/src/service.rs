@@ -3,11 +3,13 @@
 use crate::{
     auth::Peer,
     controller::{self, Command, Observer},
+    devices::DeviceStore,
     linux::monitor,
 };
 use airhop_core::{
     backend::Backend,
     config::HotspotConfig,
+    device::{valid_mac, LiveDevice},
     ipc::{Request, Response, StatusInfo, MAX_LINE},
     state::HotspotState,
 };
@@ -21,7 +23,7 @@ use std::{
         mpsc, Arc, Mutex, MutexGuard,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub type BackendFactory = Arc<dyn Fn() -> Box<dyn Backend + Send> + Send + Sync>;
@@ -58,6 +60,12 @@ pub struct Service {
     factory: BackendFactory,
     probe: LinkProbe,
     poll: Duration,
+    /// Device history; outlives individual hotspot sessions.
+    store: Arc<Mutex<DeviceStore>>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -65,13 +73,23 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 impl Service {
-    pub fn new(factory: BackendFactory, probe: LinkProbe, poll: Duration) -> Self {
+    pub fn new(factory: BackendFactory, probe: LinkProbe, poll: Duration, store: DeviceStore) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner { status: StatusInfo::stopped(), stop: None, worker: None, commands: None })),
             factory,
             probe,
             poll,
+            store: Arc::new(Mutex::new(store)),
         }
+    }
+
+    fn store(&self) -> MutexGuard<'_, DeviceStore> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes any unsaved device history (service shutdown).
+    pub fn flush(&self) {
+        self.store().flush();
     }
 
     pub fn status(&self) -> StatusInfo {
@@ -86,7 +104,12 @@ impl Service {
                 Err(e) => Response::Error(e.to_string()),
             },
             Request::GetStatus => Response::Status(self.status()),
-            Request::Start(_) | Request::Stop | Request::ListDevices | Request::SetDeviceBlocked { .. }
+            Request::Start(_)
+            | Request::Stop
+            | Request::ListDevices
+            | Request::SetDeviceBlocked { .. }
+            | Request::RenameDevice { .. }
+            | Request::ForgetDevice { .. }
                 if !authorized() =>
             {
                 Response::Error("not authorised to control the hotspot".into())
@@ -95,6 +118,8 @@ impl Service {
             Request::Stop => self.stop(),
             Request::ListDevices => self.list_devices(),
             Request::SetDeviceBlocked { mac, blocked } => self.set_device_blocked(mac, blocked),
+            Request::RenameDevice { mac, name } => self.rename_device(mac, name),
+            Request::ForgetDevice { mac } => self.forget_device(mac),
         }
     }
 
@@ -133,7 +158,9 @@ impl Service {
             let _ = w.join(); // already finished; just reap it
         }
 
+        let blocked_macs = self.store().blocked_macs();
         let (inner, factory, probe, poll) = (self.inner.clone(), self.factory.clone(), self.probe.clone(), self.poll);
+        let store = self.store.clone();
         let handle = thread::spawn(move || {
             let (tx, rx) = mpsc::channel();
             let src = cfg.source_adapter.clone();
@@ -142,9 +169,10 @@ impl Service {
             let mon = thread::spawn(move || monitor::watch_with(|| p2(&src), tx, &mon_stop, poll));
 
             let mut backend = factory();
-            let res = controller::run(&mut *backend, &cfg, up, &rx, &cmd_rx, &stop, &mut StatusObserver(inner.clone()));
+            let res = controller::run(&mut *backend, &cfg, up, &rx, &cmd_rx, &stop, &mut StatusObserver(inner.clone()), &blocked_macs);
             stop.store(true, Ordering::Relaxed);
             let _ = mon.join();
+            store.lock().unwrap_or_else(|e| e.into_inner()).all_disconnected();
 
             let mut g = lock(&inner);
             g.commands = None;
@@ -172,6 +200,7 @@ impl Service {
         if let Some(w) = worker {
             let _ = w.join();
         }
+        self.store().all_disconnected();
         let mut g = lock(&self.inner);
         g.commands = None;
         g.status = StatusInfo::stopped();
@@ -182,32 +211,72 @@ impl Service {
         lock(&self.inner).commands.clone()
     }
 
-    fn list_devices(&self) -> Response {
-        let Some(tx) = self.commands() else { return Response::Devices(vec![]) };
+    /// Devices connected right now, straight from the controller thread.
+    fn live_devices(&self) -> Result<Vec<LiveDevice>, String> {
+        let Some(tx) = self.commands() else { return Ok(vec![]) };
         let (rt, rr) = mpsc::channel();
         if tx.send(Command::ListDevices(rt)).is_err() {
-            return Response::Devices(vec![]); // hotspot is shutting down
+            return Ok(vec![]); // hotspot is shutting down
         }
         match rr.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(d)) => Response::Devices(d),
-            Ok(Err(e)) => Response::Error(e),
-            Err(_) => Response::Devices(vec![]),
+            Ok(r) => r,
+            Err(_) => Ok(vec![]),
+        }
+    }
+
+    /// Every device we know: connected now, and seen before. Works while the hotspot is stopped.
+    fn list_devices(&self) -> Response {
+        match self.live_devices() {
+            Ok(live) => Response::Devices(self.store().merge(&live, now())),
+            Err(e) => Response::Error(e),
         }
     }
 
     fn set_device_blocked(&self, mac: String, blocked: bool) -> Response {
-        if !airhop_core::device::valid_mac(&mac) {
+        if !valid_mac(&mac) {
             return Response::Error("invalid MAC address".into());
         }
-        let Some(tx) = self.commands() else { return Response::Error("the hotspot is not running".into()) };
+        let mac = mac.to_lowercase();
+        let previous = self.store().is_blocked(&mac);
+        // Remember first, so the choice survives even if the hotspot is off right now.
+        self.store().set_blocked(&mac, blocked, now());
+        let Some(tx) = self.commands() else { return Response::Ok };
         let (rt, rr) = mpsc::channel();
-        if tx.send(Command::SetDeviceBlocked { mac, blocked, reply: rt }).is_err() {
-            return Response::Error("the hotspot is shutting down".into());
+        let result = if tx.send(Command::SetDeviceBlocked { mac: mac.clone(), blocked, reply: rt }).is_err() {
+            Ok(()) // shutting down: the stored choice applies at the next start
+        } else {
+            match rr.recv_timeout(Duration::from_secs(5)) {
+                Ok(r) => r,
+                Err(_) => Err("timed out".into()),
+            }
+        };
+        match result {
+            Ok(()) => Response::Ok,
+            Err(e) => {
+                // the firewall did not change, so do not pretend it did
+                self.store().set_blocked(&mac, previous, now());
+                Response::Error(e)
+            }
         }
-        match rr.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Response::Ok,
-            Ok(Err(e)) => Response::Error(e),
-            Err(_) => Response::Error("timed out".into()),
+    }
+
+    fn rename_device(&self, mac: String, name: Option<String>) -> Response {
+        if !valid_mac(&mac) {
+            return Response::Error("invalid MAC address".into());
+        }
+        match self.store().rename(&mac.to_lowercase(), name.as_deref()) {
+            Ok(()) => Response::Ok,
+            Err(e) => Response::Error(e),
+        }
+    }
+
+    fn forget_device(&self, mac: String) -> Response {
+        if !valid_mac(&mac) {
+            return Response::Error("invalid MAC address".into());
+        }
+        match self.store().forget(&mac.to_lowercase()) {
+            Ok(()) => Response::Ok,
+            Err(e) => Response::Error(e),
         }
     }
 }
@@ -326,7 +395,7 @@ mod tests {
             let l2 = link.clone();
             let factory: BackendFactory = Arc::new(move || Box::new(mock.clone()));
             let probe: LinkProbe = Arc::new(move |_| l2.load(Ordering::Relaxed));
-            let svc = Service::new(factory, probe, Duration::from_millis(20));
+            let svc = Service::new(factory, probe, Duration::from_millis(20), crate::devices::DeviceStore::new(None, crate::devices::Oui::none()));
             let sock = std::env::temp_dir().join(format!("ah-test-{}-{:?}.sock", std::process::id(), thread::current().id()));
             let stop = Arc::new(AtomicBool::new(false));
             let (s2, p2) = (stop.clone(), sock.clone());
@@ -437,43 +506,97 @@ mod tests {
         assert!(line.contains("too large"));
     }
 
+    fn devices(h: &Harness) -> Vec<airhop_core::device::Device> {
+        match h.call(&Request::ListDevices) {
+            Response::Devices(d) => d,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    const PHONE: &str = "aa:bb:cc:dd:ee:01"; // the mock backend's connected device
+
     #[test]
     fn devices_list_block_and_status_notice() {
         let h = Harness::new(true, Mock::default());
-        // nothing running yet
-        assert!(matches!(h.call(&Request::ListDevices), Response::Devices(d) if d.is_empty()));
-        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }), Response::Error(_)));
+        assert!(devices(&h).is_empty(), "nothing known yet");
 
         h.call(&Request::Start(cfg()));
         let s = h.wait_state(|s| s.state == HotspotState::Running);
         assert_eq!(s.notice.as_deref(), Some("Channel 6"));
 
-        match h.call(&Request::ListDevices) {
-            Response::Devices(d) => {
-                assert_eq!(d.len(), 1);
-                assert_eq!(d[0].hostname.as_deref(), Some("phone"));
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }), Response::Ok));
+        let d = devices(&h);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].online);
+        assert_eq!(d[0].display_name(), "phone");
+        assert_eq!(d[0].os_hint.as_deref(), Some("Android"));
+
+        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: PHONE.into(), blocked: true }), Response::Ok));
         // malformed MACs never reach the backend
         assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: "x; drop".into(), blocked: true }), Response::Error(_)));
-        assert!(h.calls.lock().unwrap().contains(&"device aa:bb:cc:dd:ee:01 blocked=true".to_string()));
+        assert!(h.calls.lock().unwrap().contains(&format!("device {PHONE} blocked=true")));
         assert_eq!(h.calls.lock().unwrap().iter().filter(|c| c.starts_with("device")).count(), 1);
+        assert!(devices(&h)[0].blocked);
 
         h.call(&Request::Stop);
-        let s = h.wait_state(|_| true);
-        assert_eq!(s.notice, None);
-        assert!(matches!(h.call(&Request::ListDevices), Response::Devices(d) if d.is_empty()));
+        assert_eq!(h.wait_state(|_| true).notice, None);
+    }
+
+    #[test]
+    fn devices_are_remembered_after_the_hotspot_stops() {
+        let h = Harness::new(true, Mock::default());
+        h.call(&Request::Start(cfg()));
+        h.wait_state(|s| s.state == HotspotState::Running);
+        assert!(devices(&h)[0].online);
+        h.call(&Request::Stop);
+        h.wait_state(|s| s.state == HotspotState::Stopped);
+        let d = devices(&h); // hotspot off: history only
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].online);
+        assert_eq!((d[0].display_name().as_str(), d[0].total_tx), ("phone", 20));
+    }
+
+    #[test]
+    fn rename_and_forget_through_the_socket() {
+        let h = Harness::new(true, Mock::default());
+        h.call(&Request::Start(cfg()));
+        h.wait_state(|s| s.state == HotspotState::Running);
+        devices(&h);
+        assert!(matches!(h.call(&Request::RenameDevice { mac: PHONE.into(), name: Some("Dad's phone".into()) }), Response::Ok));
+        assert_eq!(devices(&h)[0].display_name(), "Dad's phone");
+        assert!(matches!(h.call(&Request::RenameDevice { mac: PHONE.into(), name: Some("   ".into()) }), Response::Error(_)));
+        assert!(matches!(h.call(&Request::ForgetDevice { mac: PHONE.into() }), Response::Error(m) if m.contains("connected")));
+        assert!(matches!(h.call(&Request::RenameDevice { mac: PHONE.into(), name: None }), Response::Ok));
+        assert_eq!(devices(&h)[0].display_name(), "phone");
+        h.call(&Request::Stop);
+        h.wait_state(|s| s.state == HotspotState::Stopped);
+        assert!(matches!(h.call(&Request::ForgetDevice { mac: PHONE.into() }), Response::Ok));
+        assert!(devices(&h).is_empty());
+    }
+
+    #[test]
+    fn a_block_set_while_stopped_is_applied_at_the_next_start() {
+        let h = Harness::new(true, Mock::default());
+        // pre-block a device that has never connected, with the hotspot off
+        assert!(matches!(h.call(&Request::SetDeviceBlocked { mac: PHONE.into(), blocked: true }), Response::Ok));
+        assert!(h.calls.lock().unwrap().is_empty(), "nothing to apply while stopped");
+        assert!(devices(&h)[0].blocked);
+        h.call(&Request::Start(cfg()));
+        h.wait_state(|s| s.state == HotspotState::Running);
+        // applied after the AP is up and before traffic is let through
+        assert_eq!(h.calls.lock().unwrap().clone()[..3], ["start", &format!("device {PHONE} blocked=true"), "unblock"]);
+        h.call(&Request::Stop);
     }
 
     #[test]
     fn unauthorised_cannot_list_or_block_devices() {
         let h = Harness::new(false, Mock::default());
         assert!(matches!(h.call(&Request::ListDevices), Response::Error(m) if m.contains("not authorised")));
-        assert!(matches!(
-            h.call(&Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true }),
-            Response::Error(m) if m.contains("not authorised")
-        ));
+        for req in [
+            Request::SetDeviceBlocked { mac: "aa:bb:cc:dd:ee:01".into(), blocked: true },
+            Request::RenameDevice { mac: "aa:bb:cc:dd:ee:01".into(), name: Some("x".into()) },
+            Request::ForgetDevice { mac: "aa:bb:cc:dd:ee:01".into() },
+        ] {
+            assert!(matches!(h.call(&req), Response::Error(m) if m.contains("not authorised")));
+        }
     }
 }

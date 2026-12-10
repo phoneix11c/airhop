@@ -28,6 +28,11 @@ struct Shared {
     /// Last error from a Start/Stop/Block click. Shown while stopped or running, and cleared
     /// by the next action or when the hotspot starts or fails.
     local_error: Option<String>,
+    /// The form (and source adapter) the running hotspot was started with. "Discard changes"
+    /// on the settings page restores it.
+    applied: Option<(form::Form, Option<String>)>,
+    /// A restart is in progress: hide the brief "stopped" state between stop and start.
+    restarting: bool,
 }
 
 fn adapter_item(a: &Adapter) -> AdapterItem {
@@ -42,9 +47,22 @@ fn adapter_item(a: &Adapter) -> AdapterItem {
     AdapterItem { name: a.name.as_str().into(), kind: kind.into(), label: label.into(), up: a.link_up }
 }
 
-fn device_item(d: &Device) -> DeviceItem {
-    let (name, detail) = form::device_label(d);
-    DeviceItem { mac: d.mac.as_str().into(), name: name.into(), detail: detail.into(), blocked: d.blocked }
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn device_item(d: &Device, now: u64) -> DeviceItem {
+    let t = form::device_text(d, now);
+    DeviceItem {
+        mac: d.mac.as_str().into(),
+        name: t.name.into(),
+        detail: t.detail.into(),
+        details: t.details.into(),
+        custom_name: t.custom_name.into(),
+        auto_name: t.auto_name.into(),
+        blocked: d.blocked,
+        online: d.online,
+    }
 }
 
 /// (state-kind, error message) for the UI. Wording for the other states lives in the UI.
@@ -87,8 +105,10 @@ fn apply_adapters(ui: &MainWindow, shared: &Arc<Mutex<Shared>>, list: Vec<Adapte
 }
 
 fn set_devices(ui: &MainWindow, list: &[Device]) {
-    let items: Vec<DeviceItem> = list.iter().map(device_item).collect();
-    ui.set_devices(ModelRc::new(VecModel::from(items)));
+    let now = now_secs();
+    let items = |online: bool| -> Vec<DeviceItem> { list.iter().filter(|d| d.online == online).map(|d| device_item(d, now)).collect() };
+    ui.set_online_devices(ModelRc::new(VecModel::from(items(true))));
+    ui.set_history_devices(ModelRc::new(VecModel::from(items(false))));
 }
 
 fn call(req: &Request) -> Result<Response, String> {
@@ -111,6 +131,19 @@ fn fetch_devices() -> Result<Vec<Device>, String> {
     }
 }
 
+/// Runs a device request, remembers a failure to show it, and refreshes the list straight away.
+fn device_action(weak: &slint::Weak<MainWindow>, shared: &Arc<Mutex<Shared>>, req: Request) {
+    let res = match call(&req) {
+        Ok(Response::Ok) => Ok(()),
+        Ok(Response::Error(e)) | Err(e) => Err(e),
+        Ok(_) => Err("unexpected reply".to_string()),
+    };
+    shared.lock().unwrap().local_error = res.err();
+    if let Ok(list) = fetch_devices() {
+        on_ui(weak, move |ui| set_devices(ui, &list));
+    }
+}
+
 fn read_form(ui: &MainWindow) -> form::Form {
     form::Form {
         ssid: ui.get_ssid().to_string(),
@@ -125,17 +158,124 @@ fn read_form(ui: &MainWindow) -> form::Form {
     }
 }
 
+fn set_form(ui: &MainWindow, f: &form::Form) {
+    ui.set_ssid(f.ssid.as_str().into());
+    ui.set_password(f.password.as_str().into());
+    ui.set_security_index(f.security_index.clamp(0, 2));
+    ui.set_band_index(f.band_index.clamp(0, 2));
+    ui.set_channel_text(f.channel.as_str().into());
+    ui.set_hidden(f.hidden);
+    ui.set_max_clients_text(f.max_clients.as_str().into());
+    ui.set_dns_index(f.dns_index.clamp(0, 3));
+    ui.set_custom_dns(f.custom_dns.as_str().into());
+}
+
 fn apply_settings(ui: &MainWindow, s: &settings::Settings) {
-    ui.set_ssid(s.ssid.as_str().into());
-    ui.set_password(s.password.as_str().into());
-    ui.set_security_index(s.security_index.clamp(0, 2));
-    ui.set_band_index(s.band_index.clamp(0, 2));
-    ui.set_channel_text(s.channel.as_str().into());
-    ui.set_hidden(s.hidden);
-    ui.set_max_clients_text(s.max_clients.as_str().into());
-    ui.set_dns_index(s.dns_index.clamp(0, 3));
-    ui.set_custom_dns(s.custom_dns.as_str().into());
+    set_form(
+        ui,
+        &form::Form {
+            ssid: s.ssid.clone(),
+            password: s.password.clone(),
+            security_index: s.security_index,
+            band_index: s.band_index,
+            channel: s.channel.clone(),
+            hidden: s.hidden,
+            max_clients: s.max_clients.clone(),
+            dns_index: s.dns_index,
+            custom_dns: s.custom_dns.clone(),
+        },
+    );
     ui.set_advanced_open(s.advanced_open);
+}
+
+/// Starts the hotspot with the current form. With `restart`, stops the running one first, but only
+/// after the new settings have passed validation, so a typo never takes a working hotspot down.
+fn start_hotspot(ui: &MainWindow, weak: &slint::Weak<MainWindow>, shared: &Arc<Mutex<Shared>>, restart: bool) {
+    shared.lock().unwrap().local_error = None;
+    let source = shared.lock().unwrap().selected.clone();
+    let fail = |ui: &MainWindow, e: String| {
+        shared.lock().unwrap().local_error = Some(e.clone());
+        // While restarting, the old hotspot is still running: keep its state and just show the error.
+        if !restart {
+            ui.set_state_kind("failed".into());
+        }
+        ui.set_message(e.into());
+    };
+    let Some(source) = source else {
+        return fail(ui, "Choose an internet source first.".into());
+    };
+    let f = read_form(ui);
+    let cfg = match form::build_config(&f, &source) {
+        Ok(c) => c,
+        Err(e) => return fail(ui, e),
+    };
+    if restart {
+        // Same checks the service will make (it fills in the Wi-Fi adapter itself).
+        let mut probe = cfg.clone();
+        if probe.ap_adapter.is_empty() {
+            probe.ap_adapter = "wlan0".into();
+        }
+        if let Err(e) = probe.validate() {
+            return fail(ui, e);
+        }
+    }
+    // Remember the form (best effort; never blocks starting).
+    let _ = settings::save(&settings::Settings {
+        ssid: f.ssid.clone(),
+        password: f.password.clone(),
+        source: Some(source.clone()),
+        security_index: f.security_index,
+        band_index: f.band_index,
+        channel: f.channel.clone(),
+        hidden: f.hidden,
+        max_clients: f.max_clients.clone(),
+        dns_index: f.dns_index,
+        custom_dns: f.custom_dns.clone(),
+        advanced_open: ui.get_advanced_open(),
+    });
+    {
+        let mut sh = shared.lock().unwrap();
+        sh.applied = Some((f, Some(source)));
+        sh.restarting = restart;
+    }
+    ui.set_message("".into());
+    ui.set_busy(true);
+    if restart {
+        ui.set_state_kind("starting".into());
+    }
+    let (weak, shared) = (weak.clone(), shared.clone());
+    thread::spawn(move || {
+        let mut err = None;
+        if restart {
+            match call(&Request::Stop) {
+                Ok(Response::Ok) => {}
+                Ok(Response::Error(e)) | Err(e) => err = Some(e),
+                Ok(_) => err = Some("unexpected reply".to_string()),
+            }
+        }
+        if err.is_none() {
+            err = match call(&Request::Start(cfg)) {
+                Ok(Response::Ok) => None,
+                Ok(Response::Error(e)) => Some(e),
+                Ok(_) => Some("unexpected reply".to_string()),
+                Err(e) => Some(e),
+            };
+        }
+        {
+            let mut sh = shared.lock().unwrap();
+            sh.restarting = false;
+            if let Some(e) = &err {
+                sh.local_error = Some(e.clone());
+            }
+        }
+        on_ui(&weak, move |ui| {
+            ui.set_busy(false);
+            if let Some(e) = err {
+                ui.set_state_kind("failed".into());
+                ui.set_message(e.into());
+            }
+        });
+    });
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -175,57 +315,48 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let (weak, shared) = (ui.as_weak(), shared.clone());
         ui.on_start(move || {
+            if let Some(ui) = weak.upgrade() {
+                start_hotspot(&ui, &weak, &shared, false);
+            }
+        });
+    }
+
+    {
+        let (weak, shared) = (ui.as_weak(), shared.clone());
+        ui.on_restart(move || {
+            if let Some(ui) = weak.upgrade() {
+                start_hotspot(&ui, &weak, &shared, true);
+            }
+        });
+    }
+
+    // Opening the settings page: if this window did not start the hotspot (it was already running
+    // when the app opened), the current form is the baseline for "Discard changes".
+    {
+        let (weak, shared) = (ui.as_weak(), shared.clone());
+        ui.on_open_settings(move || {
             let Some(ui) = weak.upgrade() else { return };
-            shared.lock().unwrap().local_error = None;
-            let source = shared.lock().unwrap().selected.clone();
-            let fail = |ui: &MainWindow, e: String| {
-                shared.lock().unwrap().local_error = Some(e.clone());
-                ui.set_state_kind("failed".into());
-                ui.set_message(e.into());
-            };
-            let Some(source) = source else {
-                return fail(&ui, "Choose an internet source first.".into());
-            };
-            let f = read_form(&ui);
-            let cfg = match form::build_config(&f, &source) {
-                Ok(c) => c,
-                Err(e) => return fail(&ui, e),
-            };
-            // Remember the form (best effort; never blocks starting).
-            let _ = settings::save(&settings::Settings {
-                ssid: f.ssid.clone(),
-                password: f.password.clone(),
-                source: Some(source),
-                security_index: f.security_index,
-                band_index: f.band_index,
-                channel: f.channel.clone(),
-                hidden: f.hidden,
-                max_clients: f.max_clients.clone(),
-                dns_index: f.dns_index,
-                custom_dns: f.custom_dns.clone(),
-                advanced_open: ui.get_advanced_open(),
-            });
-            ui.set_message("".into());
-            ui.set_busy(true);
-            let (weak, shared) = (weak.clone(), shared.clone());
-            thread::spawn(move || {
-                let err = match call(&Request::Start(cfg)) {
-                    Ok(Response::Ok) => None,
-                    Ok(Response::Error(e)) => Some(e),
-                    Ok(_) => Some("unexpected reply".to_string()),
-                    Err(e) => Some(e),
-                };
-                if let Some(e) = &err {
-                    shared.lock().unwrap().local_error = Some(e.clone());
-                }
-                on_ui(&weak, move |ui| {
-                    ui.set_busy(false);
-                    if let Some(e) = err {
-                        ui.set_state_kind("failed".into());
-                        ui.set_message(e.into());
+            let mut sh = shared.lock().unwrap();
+            if sh.applied.is_none() {
+                sh.applied = Some((read_form(&ui), sh.selected.clone()));
+            }
+        });
+    }
+
+    {
+        let (weak, shared) = (ui.as_weak(), shared.clone());
+        ui.on_discard_changes(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut sh = shared.lock().unwrap();
+            if let Some((f, source)) = sh.applied.clone() {
+                set_form(&ui, &f);
+                if let Some(name) = &source {
+                    if let Some(i) = sh.adapters.iter().position(|a| &a.name == name) {
+                        ui.set_source_index(i as i32);
                     }
-                });
-            });
+                }
+                sh.selected = source;
+            }
         });
     }
 
@@ -254,18 +385,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, shared) = (ui.as_weak(), shared.clone());
         ui.on_block_device(move |mac, blocked| {
             let (weak, shared, mac) = (weak.clone(), shared.clone(), mac.to_string());
-            thread::spawn(move || {
-                let res = match call(&Request::SetDeviceBlocked { mac, blocked }) {
-                    Ok(Response::Ok) => Ok(()),
-                    Ok(Response::Error(e)) | Err(e) => Err(e),
-                    Ok(_) => Err("unexpected reply".to_string()),
-                };
-                shared.lock().unwrap().local_error = res.err();
-                // refresh straight away so the button flips without waiting for the next poll
-                if let Ok(list) = fetch_devices() {
-                    on_ui(&weak, move |ui| set_devices(ui, &list));
-                }
-            });
+            thread::spawn(move || device_action(&weak, &shared, Request::SetDeviceBlocked { mac, blocked }));
+        });
+    }
+
+    {
+        let (weak, shared) = (ui.as_weak(), shared.clone());
+        ui.on_rename_device(move |mac, name| {
+            let (weak, shared, mac) = (weak.clone(), shared.clone(), mac.to_string());
+            let name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+            thread::spawn(move || device_action(&weak, &shared, Request::RenameDevice { mac, name }));
+        });
+    }
+
+    {
+        let (weak, shared) = (ui.as_weak(), shared.clone());
+        ui.on_forget_device(move |mac| {
+            let (weak, shared, mac) = (weak.clone(), shared.clone(), mac.to_string());
+            thread::spawn(move || device_action(&weak, &shared, Request::ForgetDevice { mac }));
         });
     }
 
@@ -284,7 +421,9 @@ fn main() -> Result<(), slint::PlatformError> {
                             match s.state {
                                 // keep showing why the last start attempt failed
                                 HotspotState::Stopped => {
-                                    if let Some(e) = &sh.local_error {
+                                    if sh.restarting {
+                                        kind = "starting"; // between stop and start of a restart
+                                    } else if let Some(e) = &sh.local_error {
                                         (kind, msg) = ("failed", e.clone());
                                     }
                                 }
@@ -307,11 +446,9 @@ fn main() -> Result<(), slint::PlatformError> {
                             ui.set_active_ssid(ssid.into());
                             ui.set_active_source(source.into());
                             ui.set_notice(notice.into());
-                            if !live {
-                                ui.set_devices(ModelRc::new(VecModel::from(Vec::<DeviceItem>::new())));
-                            }
                         });
-                        if live && tick % 2 == 0 {
+                        if (live && tick % 2 == 0) || (!live && tick % 5 == 0) {
+                            // history is available even while the hotspot is stopped
                             if let Ok(list) = fetch_devices() {
                                 on_ui(&weak, move |ui| set_devices(ui, &list));
                             }

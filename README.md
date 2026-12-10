@@ -27,6 +27,10 @@ through another adapter. When the adapter comes back, sharing resumes on its own
 | Windows 10+ | Planned |
 | macOS 12+ | Planned, best effort (macOS has no public API for creating an access point) |
 
+## Latest release
+
+**1.0.4**, the first release. See the [release notes](docs/releases/v1.0.4.md). Check your installed version with `airhop --version`.
+
 ## Features
 
 Working today (Linux):
@@ -36,7 +40,9 @@ Working today (Linux):
 - **Kill switch:** if the chosen adapter's link goes down, client traffic is blocked and resumes automatically when the link returns. The hotspot starts fail-closed too.
 - Your own hotspot name and password; WPA2, WPA3, or both.
 - Advanced settings: band (2.4/5 GHz), channel, hidden network, maximum number of devices, and the DNS servers handed to devices (standard, ad/tracker blocking, malware blocking, or your own).
-- **Connected devices:** a live list with each device's name, address and data used, and a **Block** button that cuts a device's internet access while it stays connected.
+- **Connected devices and history:** a live list with each device's name, address and data used, plus everyone who joined before (when they were last seen and their lifetime data). Tap a device to **rename** it, **block** it, or forget it. Blocked devices stay blocked next time, even before they reconnect.
+- **Device names:** Airhop uses the name you give a device, then the name it announces, then its maker (looked up from the MAC address) or operating system, since many phones hide their name behind a private address.
+- Change settings while the hotspot is running: the **Settings** button opens the same form, and a restart applies your changes (with a prompt if you leave with unsaved edits). The new settings are checked before anything is stopped.
 - Remembers your settings between runs.
 - Works while the same Wi-Fi card is connected to a network (the hotspot uses that network's channel, see [Limitations](#limitations)).
 - Desktop app (Slint, light and dark theme) with a launcher entry and icon, plus a command-line tool.
@@ -49,20 +55,20 @@ ports. See the [roadmap](docs/ROADMAP.md).
 ## Requirements (Linux)
 
 - A Wi-Fi adapter that supports access-point (AP) mode. Check with `iw list` (look for `* AP` under supported interface modes).
-- `hostapd`, `dnsmasq`, `nftables`, `iproute2`, `iw`, polkit and systemd.
+- `hostapd`, `dnsmasq`, `nftables`, `iproute2`, `iw`, polkit and systemd. The IEEE vendor list (`hwdata` on Fedora, `ieee-data` on Debian/Ubuntu) is recommended so devices can be named by maker.
 - NetworkManager is optional. If present, Airhop tells it to ignore the hotspot interface.
 - To build: a recent stable [Rust toolchain](https://rustup.rs/), plus the fontconfig development files for the GUI.
 
 On Fedora:
 
 ```sh
-sudo dnf install hostapd dnsmasq nftables iw polkit fontconfig-devel
+sudo dnf install hostapd dnsmasq nftables iw polkit hwdata fontconfig-devel
 ```
 
 On Debian/Ubuntu (untested):
 
 ```sh
-sudo apt install hostapd dnsmasq nftables iw policykit-1 libfontconfig1-dev pkg-config
+sudo apt install hostapd dnsmasq nftables iw policykit-1 ieee-data libfontconfig1-dev pkg-config
 ```
 
 ## Install
@@ -112,7 +118,11 @@ To remove everything: `sudo packaging/linux/install.sh remove` (or uninstall the
 Choose an internet source, enter a hotspot name and password, and press **Start hotspot**. Open **Advanced settings**
 for band, channel, hidden network, device limit and DNS. The status ring and badge show whether sharing is on, paused,
 or failed. While the hotspot is on, the **Connected devices** card lists everyone who joined, and **Block** cuts one
-device off without disconnecting it.
+device off without disconnecting it. **Settings** opens the form again while the hotspot runs, and a restart applies your
+changes.
+
+Device history (names you gave, blocks, when each device was seen) is kept by the service in `/var/lib/airhop/devices.json`,
+readable only by root, so it is recorded even while the window is closed. The history holds at most 500 devices.
 
 The GUI pre-fills a default hotspot name and password for convenience. **Change the password before using
 the hotspot anywhere other people could join it**, since the default is public in this repository.
@@ -125,9 +135,11 @@ Your settings, including the password, are saved to `~/.config/airhop/settings.j
 airhop list                                  # show adapters
 airhop start --ssid MyHotspot --password 'a-good-password' --source tun0
 airhop status
-airhop devices                               # who is connected, and how much data they used
+airhop devices                               # who is connected, and everyone seen before
+airhop rename aa:bb:cc:dd:ee:ff Dad's phone  # give a device a name (--reset for the automatic one)
 airhop block aa:bb:cc:dd:ee:ff               # cut one device's internet access
 airhop unblock aa:bb:cc:dd:ee:ff
+airhop forget aa:bb:cc:dd:ee:ff             # remove a device from the history
 airhop stop
 ```
 

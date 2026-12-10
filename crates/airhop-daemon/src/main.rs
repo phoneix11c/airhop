@@ -1,5 +1,6 @@
 mod auth;
 mod controller;
+mod devices;
 #[cfg(target_os = "linux")]
 mod service;
 #[cfg(target_os = "linux")]
@@ -19,6 +20,7 @@ hotspot options: --ssid NAME --password PASS --source IFACE [--ap IFACE] [--secu
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("-V" | "--version") => println!("airhop-daemon {}", env!("CARGO_PKG_VERSION")),
         Some("--list") => list(),
         Some("--watch") if args.len() == 2 => watch(&args[1]),
         Some("--start") => start(&args[1..]),
@@ -74,12 +76,23 @@ fn start(args: &[String]) {
             }
         }
         let (_cmd_tx, cmd_rx) = mpsc::channel();
-        controller::run(&mut backend, &cfg, up, &rx, &cmd_rx, &stop, &mut Console)
+        controller::run(&mut backend, &cfg, up, &rx, &cmd_rx, &stop, &mut Console, &[])
     } {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
     println!("stopped and cleaned up");
+}
+
+/// Device history lives in the service's state directory (`StateDirectory=airhop`, /var/lib/airhop).
+/// Unprivileged development runs keep it in memory only.
+#[cfg(target_os = "linux")]
+fn device_store(is_root: bool) -> devices::DeviceStore {
+    let dir = std::env::var_os("STATE_DIRECTORY")
+        .map(|d| std::path::PathBuf::from(d.to_string_lossy().split(':').next().unwrap_or("").to_string()))
+        .filter(|p| p.is_absolute())
+        .or_else(|| is_root.then(|| std::path::PathBuf::from("/var/lib/airhop")));
+    devices::DeviceStore::new(dir.map(|d| d.join("devices.json")), devices::Oui::system())
 }
 
 /// Tells systemd (`Type=notify`) that the socket is accepting connections. No-op outside systemd.
@@ -142,10 +155,12 @@ fn service(args: &[String]) {
         Arc::new(|| Box::new(linux::apply::LinuxBackend::new())),
         Arc::new(|iface: &str| linux::adapters::link_up(iface)),
         linux::monitor::POLL_INTERVAL,
+        device_store(is_root),
     );
     let authz: service::Authorizer = Arc::new(auth::polkit_authorize_peer);
     let res = service::serve(svc.clone(), listener, authz, &stop, sd_notify_ready);
     svc.stop(); // tear the hotspot down on shutdown
+    svc.flush(); // and write out any unsaved device history
     if let Some(p) = owned_path {
         let _ = std::fs::remove_file(p); // only remove a socket we created; systemd owns its own
     }
