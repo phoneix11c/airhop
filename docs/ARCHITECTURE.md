@@ -1,0 +1,49 @@
+# Architecture
+
+Split design: a privileged **daemon** does the real work; an unprivileged **GUI/CLI** talks to
+it over a local socket (Linux: `/run/airhop/airhop.sock`). The GUI never holds root, and the
+hotspot + kill switch keep working if the GUI closes or crashes.
+
+| Crate | Role |
+|---|---|
+| `airhop-core` | Adapter model, config, pure state machine, IPC types, `Backend` trait. No OS code. |
+| `airhop-daemon` | Elevated service: AP, NAT, firewall, link monitor, applies pause/resume policy. |
+| `airhop-gui` | Slint desktop app (IPC client). |
+| `airhop-cli` | `airhop` command-line client (IPC client). |
+
+Privilege/service model: Linux = systemd service + polkit; Windows = Windows Service;
+macOS = LaunchDaemon. User authorises once at install time.
+
+## Linux backend
+`hostapd` (AP) + `dnsmasq` (DHCP/DNS) + `nftables` (NAT + kill switch), NetworkManager keeps
+managing the source connection; the AP interface is marked unmanaged.
+
+- Forwarding rule matches `iifname <ap> oifname <source>` only; there is no fallback route.
+  When the source link drops, the daemon switches to a drop rule (AP stays up).
+- Pause trigger: link-down (netlink) on the selected adapter, including a VPN dropping.
+- Same-card sharing: needs `managed + AP` concurrency. Verified on the Intel iwlwifi dev laptop,
+  but limited to `#channels <= 1`, so the AP must use the source Wi-Fi's channel.
+
+## Platform risks
+- Windows: WinRT tethering API / Wi-Fi Direct; hosted network is deprecated.
+- macOS: no public API to create an AP; best-effort, last.
+
+## Service and IPC (Linux)
+`airhop-daemon --service` runs under systemd and serves `/run/airhop/airhop.sock` (JSON, one message
+per line; types in `airhop-core::ipc`).
+
+- **Socket activation:** systemd owns the socket (`packaging/linux/airhop.socket`) and starts
+  `airhop.service` on the first connection, so users never start the service by hand. The daemon accepts
+  the socket via `LISTEN_FDS`; run without systemd (development) it binds the socket itself.
+
+- **Read-only** requests (`ListAdapters`, `GetStatus`) are open to every local user.
+- **`Start` / `Stop`** are authorised per request: root, or polkit action `org.airhop.control`
+  checked with `pkcheck` against the caller's pid (kernel-verified via `SO_PEERCRED`).
+  The shipped policy (`packaging/linux/org.airhop.policy`) allows the active local user
+  without a prompt (like NetworkManager's Wi-Fi sharing); edit `allow_active` to require a password.
+  If `pkcheck` or the action is missing, the request is denied.
+- Requests are capped at 64 KiB and at most 16 clients are served at once.
+- On SIGTERM the service stops the hotspot (removes firewall rules and routes) before exiting;
+  on start-up it removes anything a crashed run left behind.
+- Per-hotspot files live in `/run/airhop/ap` (mode 0700); the password is only written to
+  the root-only hostapd config and is never logged.

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dtd/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Airhop</vendor>
+  <action id="org.airhop.control">
+    <description>Start or stop the Airhop hotspot</description>
+    <message>Authentication is required to start or stop the Airhop hotspot</message>
+    <defaults>
+      <!-- Like NetworkManager's Wi-Fi sharing: no prompt for the logged-in local user,
+           admin password for remote or inactive sessions. Change allow_active to
+           auth_admin_keep to require a password here as well. -->
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

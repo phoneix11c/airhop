@@ -1,0 +1,11 @@
+[package]
+name = "airhop-core"
+description = "Shared types, state machine and IPC protocol for Airhop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

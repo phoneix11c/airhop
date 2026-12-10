@@ -1,0 +1,14 @@
+[package]
+name = "airhop-cli"
+description = "Command-line client for Airhop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "airhop"
+path = "src/main.rs"
+
+[dependencies]
+airhop-core.workspace = true
+serde_json.workspace = true

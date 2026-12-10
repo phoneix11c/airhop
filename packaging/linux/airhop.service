@@ -1,0 +1,17 @@
+[Unit]
+Description=Airhop hotspot service
+Requires=airhop.socket
+After=airhop.socket network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+# Started by systemd on the first connection to airhop.socket; no manual start needed.
+ExecStart=/usr/bin/airhop-daemon --service
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+# SIGTERM makes the daemon stop the hotspot and remove its firewall rules/routes first
+TimeoutStopSec=15
+ProtectHome=yes
+PrivateTmp=yes

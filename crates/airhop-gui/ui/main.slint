@@ -1,0 +1,636 @@
+import { Palette } from "std-widgets.slint";
+
+export struct AdapterItem {
+    name: string,
+    /// wifi | ethernet | vpn | cellular | virtual | other
+    kind: string,
+    label: string,
+    up: bool,
+}
+
+global Theme {
+    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    out property <color> bg: dark ? #0e1014 : #f3f5f9;
+    out property <color> surface: dark ? #171a20 : #ffffff;
+    out property <color> surface-hi: dark ? #1e222a : #eef1f6;
+    out property <color> border: dark ? #2a2f3a : #dfe3ea;
+    out property <color> text: dark ? #eef1f6 : #141821;
+    out property <color> dim: dark ? #8b94a5 : #626b7b;
+    out property <color> brand: #6d7cff;
+    out property <color> ok: #2fbf71;
+    out property <color> warn: #f0a30a;
+    out property <color> bad: #ef5350;
+    out property <color> busy: #4c9aff;
+}
+
+// Simple stroked icons on a 24x24 grid.
+component Icon inherits Rectangle {
+    in property <string> kind;
+    in property <color> tint: Theme.text;
+    in property <length> size: 22px;
+    width: root.size;
+    height: root.size;
+
+    if root.kind == "wifi": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M2 9 C8 3.5 16 3.5 22 9 M5.5 12.5 C9.5 9 14.5 9 18.5 12.5 M9 16 C11 14.3 13 14.3 15 16 M12 19.5 L12 19.6";
+        stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "vpn": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M12 3 L20 6 V12 C20 16.5 16.5 20 12 21.5 C7.5 20 4 16.5 4 12 V6 Z M9 12 L11 14 L15 10";
+        stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+    }
+    if root.kind == "ethernet": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M4 8 H20 V15 H4 Z M8 15 V18 M12 15 V18 M16 15 V18 M8 8 V11 M12 8 V11 M16 8 V11";
+        stroke: root.tint; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+    }
+    if root.kind == "cellular": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M5 19 V15 M10 19 V11 M15 19 V7 M20 19 V3";
+        stroke: root.tint; stroke-width: 2.4px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "other" || root.kind == "virtual": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M12 3 A9 9 0 1 0 12.01 3 Z M3 12 H21 M12 3 C8 8 8 16 12 21 M12 3 C16 8 16 16 12 21";
+        stroke: root.tint; stroke-width: 1.8px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "pause": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M9 6 V18 M15 6 V18";
+        stroke: root.tint; stroke-width: 2.6px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "alert": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M12 5 V13.5 M12 18.5 L12 18.6";
+        stroke: root.tint; stroke-width: 2.8px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.kind == "off": Path {
+        width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+        commands: "M6 6 L18 18 M18 6 L6 18";
+        stroke: root.tint; stroke-width: 2.4px; stroke-line-cap: round; fill: transparent;
+    }
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    background: Theme.surface;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        if root.title != "": Text {
+            text: root.title;
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.dim;
+            letter-spacing: 0.6px;
+        }
+        @children
+    }
+}
+
+component Caption inherits Text {
+    font-size: 12px;
+    color: Theme.dim;
+    wrap: word-wrap;
+}
+
+component AdapterRow inherits Rectangle {
+    in property <AdapterItem> item;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    /// Closed-dropdown look: shows a chevron instead of the radio dot.
+    in property <bool> as-trigger: false;
+    callback picked();
+    height: 62px;
+    border-radius: 14px;
+    background: root.selected ? Theme.brand.with-alpha(0.12) : Theme.surface-hi;
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Theme.brand : Theme.border;
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.selected ? Theme.brand.with-alpha(0.2) : Theme.border.with-alpha(0.5);
+            Icon {
+                kind: root.item.kind;
+                tint: root.selected ? Theme.brand : Theme.text;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.item.name; font-size: 15px; font-weight: 600; color: Theme.text; overflow: elide; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    width: 7px; height: 7px; y: 4px; border-radius: 4px;
+                    background: root.item.up ? Theme.ok : Theme.dim;
+                }
+                Text {
+                    text: root.item.label + (root.item.up ? " · connected" : " · no link");
+                    font-size: 12px;
+                    color: Theme.dim;
+                }
+            }
+        }
+        if !root.as-trigger: Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            border-width: 2px;
+            border-color: root.selected ? Theme.brand : Theme.border;
+            Rectangle {
+                width: 10px; height: 10px; border-radius: 5px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Theme.brand;
+                opacity: root.selected ? 1 : 0;
+            }
+        }
+        if root.as-trigger: Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            Path {
+                width: 100%; height: 100%; viewbox-width: 24; viewbox-height: 24;
+                commands: "M6 9 L12 15 L18 9";
+                stroke: Theme.dim; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+/// Compact dropdown: one row when closed, a scrollable list when open.
+component AdapterPicker inherits Rectangle {
+    in property <[AdapterItem]> model;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    callback picked(int);
+    height: 62px;
+
+    if root.model.length == 0: Rectangle {
+        border-radius: 14px;
+        background: Theme.surface-hi;
+        border-width: 1px;
+        border-color: Theme.border;
+        Text { text: "No network adapters found"; font-size: 14px; color: Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    if root.model.length > 0: AdapterRow {
+        item: root.model[root.current];
+        as-trigger: true;
+        selected: false;
+        enabled: root.enabled;
+        picked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 6px;
+        width: root.width;
+        height: min(root.model.length * 66px + 14px, 300px);
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            // darker than the card behind it and with a brand border so the open list reads as a layer
+            background: Theme.bg;
+            border-radius: 16px;
+            border-width: 1.5px;
+            border-color: Theme.brand.with-alpha(0.55);
+            Flickable {
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    padding: 7px;
+                    spacing: 4px;
+                    for a[i] in root.model: AdapterRow {
+                        item: a;
+                        height: 62px;
+                        selected: root.current == i;
+                        picked => {
+                            root.current = i;
+                            root.picked(i);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Input inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> secret: false;
+    in-out property <bool> revealed: false;
+
+    VerticalLayout {
+        spacing: 6px;
+        Text { text: root.label; font-size: 13px; font-weight: 600; color: Theme.text; }
+        Rectangle {
+            height: 46px;
+            border-radius: 12px;
+            background: Theme.surface-hi;
+            border-width: 1.5px;
+            border-color: ti.has-focus ? Theme.brand : Theme.border;
+            animate border-color { duration: 120ms; }
+            TouchArea { mouse-cursor: MouseCursor.text; clicked => { ti.focus(); } }
+            ti := TextInput {
+                x: 14px;
+                width: parent.width - (root.secret ? 70px : 28px);
+                height: parent.height;
+                vertical-alignment: center;
+                text <=> root.text;
+                input-type: (root.secret && !root.revealed) ? InputType.password : InputType.text;
+                enabled: root.enabled;
+                font-size: 15px;
+                color: Theme.text;
+                selection-background-color: Theme.brand.with-alpha(0.4);
+                selection-foreground-color: Theme.text;
+            }
+            if root.text == "": Text {
+                x: 14px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.placeholder;
+                font-size: 15px;
+                color: Theme.dim.with-alpha(0.7);
+            }
+            if root.secret: Rectangle {
+                x: parent.width - 56px;
+                width: 52px;
+                height: parent.height;
+                Text {
+                    text: root.revealed ? "Hide" : "Show";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.brand;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.revealed = !root.revealed; } }
+            }
+        }
+    }
+}
+
+component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    height: 42px;
+    border-radius: 12px;
+    background: Theme.surface-hi;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for o[i] in root.options: Rectangle {
+            border-radius: 9px;
+            background: root.current == i ? Theme.brand : transparent;
+            animate background { duration: 120ms; }
+            Text {
+                text: o;
+                font-size: 13px;
+                font-weight: 600;
+                color: root.current == i ? #ffffff : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => { root.current = i; }
+            }
+        }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 12px;
+    Text { text: root.label; font-size: 13px; color: Theme.dim; vertical-alignment: center; }
+    Rectangle { horizontal-stretch: 1; }
+    Text {
+        text: root.value;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Airhop";
+    min-width: 400px;
+    min-height: 560px;
+    preferred-width: 440px;
+    preferred-height: 780px;
+    background: Theme.bg;
+
+    // ---- data from Rust ----
+    in property <[AdapterItem]> adapters;
+    /// stopped | starting | running | paused | failed | offline
+    in property <string> state-kind: "offline";
+    /// Error detail (failed start, rejected input). Empty when there is none.
+    in property <string> message;
+    in property <bool> busy;
+    in property <string> active-ssid;
+    in property <string> active-source;
+
+    // ---- user input ----
+    in-out property <int> source-index: 0;
+    in-out property <string> ssid: "airhop";
+    in-out property <string> password: "@irh0pe@123";
+    in-out property <int> security-index: 0;
+
+    callback start();
+    callback stop();
+    callback refresh();
+    callback source-selected(int);
+
+    property <bool> copied: false;
+    property <bool> active: root.state-kind == "running" || root.state-kind == "paused" || root.state-kind == "starting";
+    property <color> accent: root.state-kind == "running" ? Theme.ok
+        : root.state-kind == "paused" ? Theme.warn
+        : root.state-kind == "failed" ? Theme.bad
+        : root.state-kind == "starting" ? Theme.busy
+        : root.state-kind == "offline" ? Theme.dim
+        : Theme.brand;
+    property <string> pill: root.state-kind == "running" ? "Sharing"
+        : root.state-kind == "paused" ? "Paused"
+        : root.state-kind == "failed" ? "Failed"
+        : root.state-kind == "starting" ? "Starting"
+        : root.state-kind == "offline" ? "Offline"
+        : "Ready";
+    property <string> title-text: root.state-kind == "running" ? "Hotspot is on"
+        : root.state-kind == "paused" ? "Sharing paused"
+        : root.state-kind == "failed" ? "Couldn't start"
+        : root.state-kind == "starting" ? "Starting hotspot…"
+        : root.state-kind == "offline" ? "Service unavailable"
+        : "Ready to share";
+    property <string> subtitle: root.state-kind == "running" ? "“" + root.active-ssid + "” is sharing " + root.active-source
+        : root.state-kind == "paused" ? root.active-source + " lost its link. Devices stay connected but have no internet until it is back."
+        : root.state-kind == "failed" ? "Check the details below and try again."
+        : root.state-kind == "starting" ? "This takes a few seconds."
+        : root.state-kind == "offline" ? "The Airhop background service needs to be enabled."
+        : "Pick an internet source and start your hotspot.";
+    property <string> hero-icon: root.state-kind == "paused" ? "pause"
+        : root.state-kind == "failed" ? "alert"
+        : root.state-kind == "offline" ? "off"
+        : "wifi";
+    property <float> pulse: root.state-kind == "starting" ? 0.07 * (1 + Math.sin(animation-tick() / 1s * 1turn * 0.8)) : 0;
+    /// Big ring while a session is live, compact when idle so the form fits on screen.
+    property <length> ring: root.active ? 132px : 92px;
+    property <bool> can-act: root.state-kind != "offline" && root.state-kind != "starting" && !root.busy;
+
+    // soft state-coloured glow behind the header
+    Rectangle {
+        background: @linear-gradient(180deg, root.accent.with-alpha(Theme.dark ? 0.20 : 0.14) 0%, Theme.bg 38%);
+        animate background { duration: 250ms; }
+    }
+
+    VerticalLayout {
+        Flickable {
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: parent.width;
+                padding: 20px;
+                padding-bottom: 12px;
+                spacing: 16px;
+
+                // header
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 34px; height: 34px; border-radius: 10px;
+                        background: @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
+                        Icon { kind: "wifi"; tint: #ffffff; size: 20px;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                    Text { text: "Airhop"; font-size: 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        y: 3px;
+                        height: 28px;
+                        width: pill-row.preferred-width + 24px;
+                        border-radius: 14px;
+                        background: root.accent.with-alpha(0.16);
+                        border-width: 1px;
+                        border-color: root.accent.with-alpha(0.6);
+                        pill-row := HorizontalLayout {
+                            padding-left: 12px; padding-right: 12px; spacing: 7px; alignment: center;
+                            Rectangle { width: 8px; height: 8px; y: 10px; border-radius: 4px; background: root.accent; }
+                            Text { text: root.pill; font-size: 12px; font-weight: 700; color: root.accent; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                // hero
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-top: 6px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: root.ring; height: root.ring;
+                            Rectangle {
+                                border-radius: root.ring / 2;
+                                background: root.accent.with-alpha(0.10 + root.pulse);
+                            }
+                            Rectangle {
+                                x: root.ring * 0.12; y: root.ring * 0.12;
+                                width: root.ring * 0.76; height: root.ring * 0.76;
+                                border-radius: self.width / 2;
+                                background: Theme.surface;
+                                border-width: 2.5px;
+                                border-color: root.accent;
+                                animate border-color { duration: 250ms; }
+                                Icon {
+                                    kind: root.hero-icon;
+                                    tint: root.accent;
+                                    size: root.ring * 0.33;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.title-text;
+                        font-size: 22px; font-weight: 700; color: Theme.text; horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.subtitle;
+                        font-size: 13px; color: Theme.dim; horizontal-alignment: center; wrap: word-wrap;
+                    }
+                }
+
+                // error / detail banner
+                if root.message != "": Rectangle {
+                    background: Theme.bad.with-alpha(0.12);
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.bad.with-alpha(0.5);
+                    VerticalLayout {
+                        padding: 12px;
+                        Text { text: root.message; font-size: 12.5px; color: Theme.text; wrap: word-wrap; }
+                    }
+                }
+
+                // service offline help (only if Airhop's systemd units aren't installed/enabled)
+                if root.state-kind == "offline": Card {
+                    title: "ENABLE THE SERVICE";
+                    Caption { text: "Airhop's background service isn't reachable. Run this command once in a terminal:"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            height: 44px;
+                            horizontal-stretch: 1;
+                            border-radius: 10px;
+                            background: Theme.surface-hi;
+                            border-width: 1px;
+                            border-color: cmd.has-focus ? Theme.brand : Theme.border;
+                            // read-only TextInput: users can also select the text and press Ctrl+C
+                            cmd := TextInput {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                read-only: true;
+                                text: "sudo systemctl enable --now airhop.socket";
+                                font-size: 13px;
+                                color: Theme.text;
+                                selection-background-color: Theme.brand.with-alpha(0.4);
+                            }
+                        }
+                        Rectangle {
+                            width: 78px;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: root.copied ? Theme.ok.with-alpha(0.18) : Theme.brand.with-alpha(0.16);
+                            Text {
+                                text: root.copied ? "Copied" : "Copy";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: root.copied ? Theme.ok : Theme.brand;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    cmd.select-all();
+                                    cmd.copy();
+                                    root.copied = true;
+                                }
+                            }
+                        }
+                    }
+                    Caption { text: "Installing Airhop does this automatically. This window reconnects as soon as the service is up."; }
+                    Timer { interval: 1500ms; running: root.copied; triggered => { root.copied = false; } }
+                }
+
+                // configuration (idle)
+                if !root.active && root.state-kind != "offline": Card {
+                    title: "INTERNET SOURCE";
+                    AdapterPicker {
+                        model: root.adapters;
+                        current <=> root.source-index;
+                        picked(i) => { root.source-selected(i); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Caption { text: "Only this adapter's traffic is shared. If its link drops, sharing pauses until it is back."; horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 64px; height: 30px; border-radius: 8px; background: Theme.surface-hi;
+                            Text { text: "Refresh"; font-size: 12px; font-weight: 600; color: Theme.brand; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.refresh(); } }
+                        }
+                    }
+                }
+
+                if !root.active && root.state-kind != "offline": Card {
+                    title: "HOTSPOT";
+                    Input { label: "Network name"; placeholder: "e.g. Airhop"; text <=> root.ssid; }
+                    Input { label: "Password"; placeholder: "8 characters or more"; text <=> root.password; secret: true; }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Security"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                        Segmented { options: ["WPA2", "WPA3", "WPA2 + WPA3"]; current <=> root.security-index; }
+                    }
+                }
+
+                // summary (running / paused)
+                if root.state-kind == "running" || root.state-kind == "paused": Card {
+                    title: "CURRENT SESSION";
+                    InfoRow { label: "Network name"; value: root.active-ssid; }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    InfoRow { label: "Internet source"; value: root.active-source; }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    InfoRow { label: "Status"; value: root.state-kind == "running" ? "Sharing" : "Paused — waiting for source"; }
+                }
+            }
+        }
+
+        // sticky action bar
+        Rectangle {
+            height: 84px;
+            background: Theme.bg;
+            Rectangle { height: 1px; y: 0; background: Theme.border; }
+            Rectangle {
+                x: 20px;
+                y: 16px;
+                width: parent.width - 40px;
+                height: 52px;
+                border-radius: 14px;
+                background: !root.can-act ? Theme.surface-hi
+                    : root.active ? Theme.bad.with-alpha(0.14)
+                    : @linear-gradient(135deg, #7c8bff 0%, #4f5fe6 100%);
+                border-width: root.active ? 1.5px : 0px;
+                border-color: Theme.bad;
+                opacity: act-ta.has-hover && root.can-act ? 0.92 : 1;
+                Text {
+                    text: root.state-kind == "starting" ? "Starting…"
+                        : root.active ? "Stop hotspot" : "Start hotspot";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: !root.can-act ? Theme.dim : root.active ? Theme.bad : #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                act-ta := TouchArea {
+                    enabled: root.can-act;
+                    mouse-cursor: pointer;
+                    clicked => { if (root.active) { root.stop(); } else { root.start(); } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/airhop-core",
+    "crates/airhop-daemon",
+    "crates/airhop-gui",
+    "crates/airhop-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = ""
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+airhop-core = { path = "crates/airhop-core" }
