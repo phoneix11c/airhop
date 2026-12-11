@@ -19,6 +19,7 @@ fn usage() -> String {
   status               show hotspot state
   start {HOTSPOT_OPTIONS}
   stop                 stop the hotspot
+  autostart off        stop starting the hotspot at boot (turn it on with `start ... --autostart`)
   --version            show the version
   devices              show connected devices and the ones seen before
   rename MAC NAME...   give a device a name (use `rename MAC --reset` to go back to the automatic name)
@@ -167,6 +168,17 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 _ => Err("unexpected reply".into()),
             }
         }
+        "autostart" => match rest {
+            [flag] if flag == "off" => match Client::connect(&socket)?.call(&Request::DisableAutostart)? {
+                Response::Ok => {
+                    println!("the hotspot will no longer start at boot");
+                    Ok(())
+                }
+                Response::Error(e) => Err(e),
+                _ => Err("unexpected reply".into()),
+            },
+            _ => Err("usage: airhop autostart off   (to turn it on, start the hotspot with --autostart)".into()),
+        },
         "forget" => {
             let [mac] = rest else { return Err(usage()) };
             match Client::connect(&socket)?.call(&Request::ForgetDevice { mac: mac.clone() })? {

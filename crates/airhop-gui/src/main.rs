@@ -4,6 +4,7 @@
 slint::include_modules!();
 
 mod form;
+mod password;
 mod settings;
 
 use airhop_core::{
@@ -33,6 +34,10 @@ struct Shared {
     applied: Option<(form::Form, Option<String>)>,
     /// A restart is in progress: hide the brief "stopped" state between stop and start.
     restarting: bool,
+    /// Wi-Fi adapters that can host the hotspot, as listed in the dropdown (entry 0 = "" = automatic).
+    ap_names: Vec<String>,
+    /// The chosen hotspot adapter; empty = automatic.
+    ap_selected: String,
 }
 
 fn adapter_item(a: &Adapter) -> AdapterItem {
@@ -99,6 +104,19 @@ fn apply_adapters(ui: &MainWindow, shared: &Arc<Mutex<Shared>>, list: Vec<Adapte
         .unwrap_or(0);
     sh.selected = list.get(idx).map(|a| a.name.clone());
     let items: Vec<AdapterItem> = list.iter().map(adapter_item).collect();
+    // Wi-Fi adapters that can host a hotspot; "Automatic" first. A saved adapter that is gone
+    // (unplugged dongle) falls back to Automatic.
+    let hosts: Vec<&Adapter> = list.iter().filter(|a| a.kind == AdapterKind::Wifi && a.supports_ap).collect();
+    let mut ap_names = vec![String::new()];
+    ap_names.extend(hosts.iter().map(|a| a.name.clone()));
+    let mut ap_labels: Vec<slint::SharedString> = vec!["Automatic (recommended)".into()];
+    ap_labels.extend(hosts.iter().map(|a| slint::SharedString::from(format!("{} · Wi-Fi", a.name))));
+    let ap_idx = ap_names.iter().position(|n| *n == sh.ap_selected).unwrap_or(0);
+    sh.ap_selected = ap_names[ap_idx].clone();
+    sh.ap_names = ap_names;
+    ui.set_ap_options(ModelRc::new(VecModel::from(ap_labels)));
+    ui.set_ap_index(ap_idx as i32);
+
     sh.adapters = list;
     ui.set_adapters(ModelRc::new(VecModel::from(items)));
     ui.set_source_index(idx as i32);
@@ -144,7 +162,7 @@ fn device_action(weak: &slint::Weak<MainWindow>, shared: &Arc<Mutex<Shared>>, re
     }
 }
 
-fn read_form(ui: &MainWindow) -> form::Form {
+fn read_form(ui: &MainWindow, ap_adapter: &str) -> form::Form {
     form::Form {
         ssid: ui.get_ssid().to_string(),
         password: ui.get_password().to_string(),
@@ -155,6 +173,8 @@ fn read_form(ui: &MainWindow) -> form::Form {
         max_clients: ui.get_max_clients_text().to_string(),
         dns_index: ui.get_dns_index(),
         custom_dns: ui.get_custom_dns().to_string(),
+        ap_adapter: ap_adapter.to_string(),
+        autostart: ui.get_autostart(),
     }
 }
 
@@ -168,6 +188,7 @@ fn set_form(ui: &MainWindow, f: &form::Form) {
     ui.set_max_clients_text(f.max_clients.as_str().into());
     ui.set_dns_index(f.dns_index.clamp(0, 3));
     ui.set_custom_dns(f.custom_dns.as_str().into());
+    ui.set_autostart(f.autostart);
 }
 
 fn apply_settings(ui: &MainWindow, s: &settings::Settings) {
@@ -183,6 +204,8 @@ fn apply_settings(ui: &MainWindow, s: &settings::Settings) {
             max_clients: s.max_clients.clone(),
             dns_index: s.dns_index,
             custom_dns: s.custom_dns.clone(),
+            ap_adapter: s.ap_adapter.clone().unwrap_or_default(),
+            autostart: s.autostart,
         },
     );
     ui.set_advanced_open(s.advanced_open);
@@ -204,7 +227,8 @@ fn start_hotspot(ui: &MainWindow, weak: &slint::Weak<MainWindow>, shared: &Arc<M
     let Some(source) = source else {
         return fail(ui, "Choose an internet source first.".into());
     };
-    let f = read_form(ui);
+    let ap = shared.lock().unwrap().ap_selected.clone();
+    let f = read_form(ui, &ap);
     let cfg = match form::build_config(&f, &source) {
         Ok(c) => c,
         Err(e) => return fail(ui, e),
@@ -232,6 +256,8 @@ fn start_hotspot(ui: &MainWindow, weak: &slint::Weak<MainWindow>, shared: &Arc<M
         dns_index: f.dns_index,
         custom_dns: f.custom_dns.clone(),
         advanced_open: ui.get_advanced_open(),
+        ap_adapter: Some(f.ap_adapter.clone()).filter(|a| !a.is_empty()),
+        autostart: f.autostart,
     });
     {
         let mut sh = shared.lock().unwrap();
@@ -288,9 +314,18 @@ fn main() -> Result<(), slint::PlatformError> {
     let shared = Arc::new(Mutex::new(Shared::default()));
 
     // Restore the last used settings (first run keeps the built-in defaults).
-    if let Some(saved) = settings::load() {
-        apply_settings(&ui, &saved);
-        shared.lock().unwrap().selected = saved.source;
+    let saved = settings::load();
+    if let Some(saved) = &saved {
+        apply_settings(&ui, saved);
+        let mut sh = shared.lock().unwrap();
+        sh.selected = saved.source.clone();
+        sh.ap_selected = saved.ap_adapter.clone().unwrap_or_default();
+    }
+    // First run (or no password saved): a random one, so no password ships in the source.
+    if saved.as_ref().map(|s| s.password.is_empty()).unwrap_or(true) {
+        if let Some(p) = password::generate() {
+            ui.set_password(p.into());
+        }
     }
 
     {
@@ -298,6 +333,14 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_source_selected(move |i| {
             let mut sh = shared.lock().unwrap();
             sh.selected = sh.adapters.get(i as usize).map(|a| a.name.clone());
+        });
+    }
+
+    {
+        let shared = shared.clone();
+        ui.on_ap_selected(move |i| {
+            let mut sh = shared.lock().unwrap();
+            sh.ap_selected = sh.ap_names.get(i as usize).cloned().unwrap_or_default();
         });
     }
 
@@ -338,7 +381,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let mut sh = shared.lock().unwrap();
             if sh.applied.is_none() {
-                sh.applied = Some((read_form(&ui), sh.selected.clone()));
+                let snapshot = read_form(&ui, &sh.ap_selected);
+                sh.applied = Some((snapshot, sh.selected.clone()));
             }
         });
     }
@@ -356,6 +400,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 sh.selected = source;
+                // the hotspot adapter is not part of the Slint form fields: restore it by name
+                let idx = sh.ap_names.iter().position(|n| *n == f.ap_adapter).unwrap_or(0);
+                sh.ap_selected = sh.ap_names.get(idx).cloned().unwrap_or_default();
+                ui.set_ap_index(idx as i32);
             }
         });
     }

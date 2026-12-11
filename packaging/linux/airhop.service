@@ -18,3 +18,7 @@ ProtectHome=yes
 StateDirectory=airhop
 StateDirectoryMode=0700
 PrivateTmp=yes
+
+[Install]
+# Not enabled by default: the service enables itself only when a hotspot is set to start at boot.
+WantedBy=multi-user.target

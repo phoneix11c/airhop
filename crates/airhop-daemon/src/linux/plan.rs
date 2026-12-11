@@ -225,6 +225,7 @@ mod tests {
             max_clients: Some(5),
             country_code: None,
             dns_servers: vec![],
+            autostart: false,
         }
     }
 

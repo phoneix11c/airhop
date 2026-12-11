@@ -2,11 +2,14 @@
 
 use crate::{
     auth::Peer,
+    autostart::Autostart,
     controller::{self, Command, Observer},
     devices::DeviceStore,
+    friendly,
     linux::monitor,
 };
 use airhop_core::{
+    adapter::AdapterKind,
     backend::Backend,
     config::HotspotConfig,
     device::{valid_mac, LiveDevice},
@@ -62,6 +65,8 @@ pub struct Service {
     poll: Duration,
     /// Device history; outlives individual hotspot sessions.
     store: Arc<Mutex<DeviceStore>>,
+    /// "Start at boot": the remembered hotspot settings and the unit that runs them.
+    autostart: Arc<Autostart>,
 }
 
 fn now() -> u64 {
@@ -73,14 +78,20 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 impl Service {
-    pub fn new(factory: BackendFactory, probe: LinkProbe, poll: Duration, store: DeviceStore) -> Self {
+    pub fn new(factory: BackendFactory, probe: LinkProbe, poll: Duration, store: DeviceStore, autostart: Autostart) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner { status: StatusInfo::stopped(), stop: None, worker: None, commands: None })),
             factory,
             probe,
             poll,
             store: Arc::new(Mutex::new(store)),
+            autostart: Arc::new(autostart),
         }
+    }
+
+    /// The hotspot to bring up after boot, if starting at boot is on.
+    pub fn autostart_config(&self) -> Option<HotspotConfig> {
+        self.autostart.load()
     }
 
     fn store(&self) -> MutexGuard<'_, DeviceStore> {
@@ -110,6 +121,7 @@ impl Service {
             | Request::SetDeviceBlocked { .. }
             | Request::RenameDevice { .. }
             | Request::ForgetDevice { .. }
+            | Request::DisableAutostart
                 if !authorized() =>
             {
                 Response::Error("not authorised to control the hotspot".into())
@@ -120,20 +132,52 @@ impl Service {
             Request::SetDeviceBlocked { mac, blocked } => self.set_device_blocked(mac, blocked),
             Request::RenameDevice { mac, name } => self.rename_device(mac, name),
             Request::ForgetDevice { mac } => self.forget_device(mac),
+            Request::DisableAutostart => match self.autostart.disable() {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error(e),
+            },
+        }
+    }
+
+    /// Picks (or checks) the Wi-Fi adapter that will host the hotspot, with messages a person can act on.
+    fn resolve_ap_adapter(&self, cfg: &mut HotspotConfig) -> Result<(), String> {
+        let list = (self.factory)().list_adapters().unwrap_or_default();
+        let hosts: Vec<_> = list.iter().filter(|a| a.kind == AdapterKind::Wifi && a.supports_ap).collect();
+        if cfg.ap_adapter.is_empty() {
+            return match hosts.first() {
+                Some(a) => {
+                    cfg.ap_adapter = a.name.clone();
+                    Ok(())
+                }
+                None => Err("No Wi-Fi adapter that can host a hotspot was found. Airhop needs a Wi-Fi adapter with access-point \
+                             mode (check `iw list` for `* AP`). A USB Wi-Fi dongle that supports it also works."
+                    .into()),
+            };
+        }
+        match list.iter().find(|a| a.name == cfg.ap_adapter) {
+            None => Err(format!("The Wi-Fi adapter “{}” wasn't found. If it's a USB adapter, check that it's plugged in, or choose Automatic.", cfg.ap_adapter)),
+            Some(a) if a.kind != AdapterKind::Wifi || !a.supports_ap => Err(format!(
+                "“{}” can't host a hotspot: it isn't a Wi-Fi adapter with access-point mode. Choose another adapter or Automatic.",
+                cfg.ap_adapter
+            )),
+            Some(_) => Ok(()),
         }
     }
 
     fn start(&self, mut cfg: HotspotConfig) -> Response {
-        if cfg.ap_adapter.is_empty() {
-            // default: first adapter that can host an access point
-            if let Ok(list) = (self.factory)().list_adapters() {
-                if let Some(a) = list.into_iter().find(|a| a.supports_ap) {
-                    cfg.ap_adapter = a.name;
-                }
-            }
+        if let Err(e) = self.resolve_ap_adapter(&mut cfg) {
+            return Response::Error(e);
         }
         if let Err(e) = cfg.validate() {
             return Response::Error(e);
+        }
+        // Refuse before touching the boot setting, so a rejected start changes nothing.
+        if matches!(self.status().state, HotspotState::Starting | HotspotState::Running | HotspotState::Paused(_)) {
+            return Response::Error("hotspot is already running; stop it first".into());
+        }
+        // Remember (or forget) the settings for starting at boot; if that fails, don't pretend it worked.
+        if let Err(e) = self.autostart.apply(&cfg) {
+            return Response::Error(format!("Couldn't set up starting at boot: {e}"));
         }
         let old_worker;
         let stop = Arc::new(AtomicBool::new(false));
@@ -180,12 +224,42 @@ impl Service {
                 Ok(()) => g.status = StatusInfo::stopped(),
                 Err(e) => {
                     g.status.state = HotspotState::Failed;
-                    g.status.message = Some(e.to_string());
+                    g.status.message = Some(friendly::explain(&e.to_string()));
                 }
             }
         });
         lock(&self.inner).worker = Some(handle);
         Response::Ok
+    }
+
+    /// Brings up the remembered hotspot after boot. On a one-card laptop the hotspot must not start
+    /// before the card has joined its Wi-Fi network (one card, one channel), so wait for that first
+    /// (up to `ready_wait`); then try a few times, since adapters and VPNs appear at different speeds.
+    pub fn boot_start(&self, cfg: HotspotConfig, ready_wait: Duration, retry_every: Duration, attempts: u32) {
+        let deadline = std::time::Instant::now() + ready_wait;
+        while !(self.factory)().ready_to_start(&cfg) && std::time::Instant::now() < deadline {
+            thread::sleep(retry_every.min(Duration::from_secs(2)));
+        }
+        for attempt in 0..attempts {
+            match self.start(cfg.clone()) {
+                Response::Ok => {
+                    // wait for the start to settle
+                    loop {
+                        match self.status().state {
+                            HotspotState::Starting => thread::sleep(Duration::from_millis(100)),
+                            HotspotState::Running | HotspotState::Paused(_) => return,
+                            _ => break, // failed: try again
+                        }
+                    }
+                }
+                Response::Error(e) if e.contains("already running") => return, // someone started it already
+                Response::Error(_) => {}
+                _ => {}
+            }
+            if attempt + 1 < attempts {
+                thread::sleep(retry_every);
+            }
+        }
     }
 
     /// Synchronous and idempotent: returns once everything is torn down.
@@ -377,7 +451,8 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controller::tests::{cfg, Mock};
+    use crate::controller::tests::{adapter, cfg, Mock};
+    use airhop_core::adapter::AdapterKind;
     use std::{io::{BufRead, BufReader, Write}, sync::atomic::AtomicBool, time::Instant};
 
     struct Harness {
@@ -390,12 +465,16 @@ mod tests {
 
     impl Harness {
         fn new(allow: bool, mock: Mock) -> Self {
+            Self::build(allow, mock, Autostart::new(None))
+        }
+
+        fn build(allow: bool, mock: Mock, autostart: Autostart) -> Self {
             let calls = mock.calls.clone();
             let link = Arc::new(AtomicBool::new(true));
             let l2 = link.clone();
             let factory: BackendFactory = Arc::new(move || Box::new(mock.clone()));
             let probe: LinkProbe = Arc::new(move |_| l2.load(Ordering::Relaxed));
-            let svc = Service::new(factory, probe, Duration::from_millis(20), crate::devices::DeviceStore::new(None, crate::devices::Oui::none()));
+            let svc = Service::new(factory, probe, Duration::from_millis(20), crate::devices::DeviceStore::new(None, crate::devices::Oui::none()), autostart);
             let sock = std::env::temp_dir().join(format!("ah-test-{}-{:?}.sock", std::process::id(), thread::current().id()));
             let stop = Arc::new(AtomicBool::new(false));
             let (s2, p2) = (stop.clone(), sock.clone());
@@ -598,5 +677,186 @@ mod tests {
         ] {
             assert!(matches!(h.call(&req), Response::Error(m) if m.contains("not authorised")));
         }
+    }
+
+    fn plain_service(mock: Mock, autostart: Autostart) -> Service {
+        let factory: BackendFactory = Arc::new(move || Box::new(mock.clone()));
+        let probe: LinkProbe = Arc::new(|_| true);
+        Service::new(factory, probe, Duration::from_millis(20), crate::devices::DeviceStore::new(None, crate::devices::Oui::none()), autostart)
+    }
+
+    fn wait_for(svc: &Service, want: impl Fn(&StatusInfo) -> bool) -> StatusInfo {
+        let t = Instant::now();
+        loop {
+            let s = svc.status();
+            if want(&s) {
+                return s;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out; status = {s:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn error_of(r: Response) -> String {
+        match r {
+            Response::Error(e) => e,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    // ---- choosing the Wi-Fi adapter that hosts the hotspot ----
+
+    #[test]
+    fn automatic_adapter_picks_one_that_can_host_and_says_so_when_none_can() {
+        let svc = plain_service(Mock { adapters: Some(vec![adapter("tun0", AdapterKind::Vpn, false), adapter("wlan9", AdapterKind::Wifi, true)]), ..Default::default() }, Autostart::new(None));
+        let mut c = cfg();
+        c.ap_adapter = String::new();
+        assert!(matches!(svc.handle(Request::Start(c), &|| true), Response::Ok));
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        svc.stop();
+
+        let none = plain_service(Mock { adapters: Some(vec![adapter("eth0", AdapterKind::Ethernet, false)]), ..Default::default() }, Autostart::new(None));
+        let mut c = cfg();
+        c.ap_adapter = String::new();
+        assert!(error_of(none.handle(Request::Start(c), &|| true)).contains("No Wi-Fi adapter that can host a hotspot"));
+    }
+
+    #[test]
+    fn an_explicit_adapter_is_checked_with_clear_messages() {
+        let svc = plain_service(
+            Mock { adapters: Some(vec![adapter("wlan0", AdapterKind::Wifi, true), adapter("wlan1", AdapterKind::Wifi, false), adapter("eth0", AdapterKind::Ethernet, false)]), ..Default::default() },
+            Autostart::new(None),
+        );
+        let with = |name: &str| {
+            let mut c = cfg();
+            c.ap_adapter = name.into();
+            c
+        };
+        assert!(error_of(svc.handle(Request::Start(with("wlan7")), &|| true)).contains("wasn't found"));
+        assert!(error_of(svc.handle(Request::Start(with("wlan1")), &|| true)).contains("can't host a hotspot"));
+        assert!(error_of(svc.handle(Request::Start(with("eth0")), &|| true)).contains("can't host a hotspot"));
+        assert!(matches!(svc.handle(Request::Start(with("wlan0")), &|| true), Response::Ok));
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        svc.stop();
+    }
+
+    // ---- friendly failures ----
+
+    #[test]
+    fn a_failed_start_explains_itself_and_keeps_the_raw_details() {
+        let svc = plain_service(Mock { fail_start: true, ..Default::default() }, Autostart::new(None));
+        svc.handle(Request::Start(cfg()), &|| true);
+        let s = wait_for(&svc, |s| s.state == HotspotState::Failed);
+        let m = s.message.unwrap();
+        assert!(m.contains("couldn't be started") && m.contains("Details: boom"), "{m}");
+    }
+
+    // ---- start at boot ----
+
+    fn autostart_in(name: &str) -> (Autostart, Arc<Mutex<Vec<String>>>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("airhop-svc-autostart-{}-{name}", std::process::id())).join("autostart.json");
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c = calls.clone();
+        let a = Autostart::with_runner(Some(path.clone()), Box::new(move |args| {
+            c.lock().unwrap().push(args.join(" "));
+            Ok(())
+        }));
+        (a, calls, path)
+    }
+
+    #[test]
+    fn starting_with_autostart_remembers_and_a_plain_start_forgets() {
+        let (a, calls, path) = autostart_in("remember");
+        let svc = plain_service(Mock::default(), a);
+        let mut c = cfg();
+        c.autostart = true;
+        assert!(matches!(svc.handle(Request::Start(c.clone()), &|| true), Response::Ok));
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        assert!(path.exists());
+        assert_eq!(svc.autostart_config().map(|c| c.ssid), Some("t".to_string()));
+        assert_eq!(calls.lock().unwrap().clone(), ["enable airhop.service"]);
+        svc.stop();
+
+        // the same hotspot without the switch turns boot-start off again
+        assert!(matches!(svc.handle(Request::Start(cfg()), &|| true), Response::Ok));
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        assert!(!path.exists() && svc.autostart_config().is_none());
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("disable airhop.service"));
+        svc.stop();
+    }
+
+    #[test]
+    fn a_refused_start_does_not_change_the_boot_setting() {
+        let (a, calls, path) = autostart_in("refused");
+        let svc = plain_service(Mock::default(), a);
+        svc.handle(Request::Start(cfg()), &|| true);
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        let mut c = cfg();
+        c.autostart = true;
+        assert!(error_of(svc.handle(Request::Start(c), &|| true)).contains("already running"));
+        assert!(!path.exists() && calls.lock().unwrap().is_empty(), "nothing written for a refused start");
+        svc.stop();
+    }
+
+    #[test]
+    fn if_boot_setup_fails_the_hotspot_is_not_started() {
+        let path = std::env::temp_dir().join(format!("airhop-svc-autostart-{}-fail", std::process::id())).join("autostart.json");
+        let a = Autostart::with_runner(Some(path), Box::new(|_| Err(std::io::Error::other("no systemd"))));
+        let svc = plain_service(Mock::default(), a);
+        let mut c = cfg();
+        c.autostart = true;
+        assert!(error_of(svc.handle(Request::Start(c), &|| true)).contains("starting at boot"));
+        assert_eq!(svc.status().state, HotspotState::Stopped);
+    }
+
+    #[test]
+    fn disable_autostart_needs_authorisation_and_works() {
+        let (a, calls, path) = autostart_in("disable");
+        let svc = plain_service(Mock::default(), a);
+        let mut c = cfg();
+        c.autostart = true;
+        svc.handle(Request::Start(c), &|| true);
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        assert!(error_of(svc.handle(Request::DisableAutostart, &|| false)).contains("not authorised"));
+        assert!(path.exists());
+        assert!(matches!(svc.handle(Request::DisableAutostart, &|| true), Response::Ok));
+        assert!(!path.exists());
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("disable airhop.service"));
+        svc.stop();
+    }
+
+    #[test]
+    fn boot_start_waits_for_the_wifi_card_then_retries_until_it_works() {
+        let mock = Mock::default();
+        mock.not_ready_calls.store(3, std::sync::atomic::Ordering::SeqCst); // card not connected yet
+        mock.fail_first_starts.store(2, std::sync::atomic::Ordering::SeqCst); // adapters appear late
+        let calls = mock.calls.clone();
+        let svc = plain_service(mock, Autostart::new(None));
+        svc.boot_start(cfg(), Duration::from_secs(2), Duration::from_millis(20), 5);
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        let starts = calls.lock().unwrap().iter().filter(|c| *c == "start").count();
+        assert_eq!(starts, 3, "two failures, then success");
+        svc.stop();
+    }
+
+    #[test]
+    fn boot_start_gives_up_after_the_attempts_and_reports_why() {
+        let svc = plain_service(Mock { fail_start: true, ..Default::default() }, Autostart::new(None));
+        svc.boot_start(cfg(), Duration::from_millis(100), Duration::from_millis(10), 3);
+        let s = svc.status();
+        assert_eq!(s.state, HotspotState::Failed);
+        assert!(s.message.unwrap().contains("Details: boom"));
+    }
+
+    #[test]
+    fn boot_start_does_not_fight_a_hotspot_someone_already_started() {
+        let mock = Mock::default();
+        let calls = mock.calls.clone();
+        let svc = plain_service(mock, Autostart::new(None));
+        svc.handle(Request::Start(cfg()), &|| true);
+        wait_for(&svc, |s| s.state == HotspotState::Running);
+        svc.boot_start(cfg(), Duration::from_millis(50), Duration::from_millis(10), 3);
+        assert_eq!(calls.lock().unwrap().iter().filter(|c| *c == "start").count(), 1);
+        svc.stop();
     }
 }

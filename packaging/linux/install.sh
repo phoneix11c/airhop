@@ -27,8 +27,6 @@ install)
     # Fedora/RHEL: fix SELinux labels on the new files (no-op if SELinux is absent)
     command -v restorecon >/dev/null 2>&1 && restorecon -F /usr/bin/airhop-daemon /usr/bin/airhop /usr/bin/airhop-gui /etc/systemd/system/airhop.service /etc/systemd/system/airhop.socket || true
     systemctl daemon-reload
-    # An old always-on service from an earlier install is replaced by socket activation.
-    systemctl disable --now airhop.service 2>/dev/null || true
     systemctl enable --now airhop.socket
     echo "installed. The service starts on demand; try: airhop list"
     ;;

@@ -128,7 +128,24 @@ fn run_inner<B: Backend + ?Sized>(
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use airhop_core::{adapter::Adapter, config::*};
+    use airhop_core::{
+        adapter::{Adapter, AdapterKind},
+        config::*,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering as O};
+
+    /// Decrements a shared counter if it is above zero; true if it did.
+    fn take_one(c: &AtomicU32) -> bool {
+        loop {
+            let n = c.load(O::SeqCst);
+            if n == 0 {
+                return false;
+            }
+            if c.compare_exchange(n, n - 1, O::SeqCst, O::SeqCst).is_ok() {
+                return true;
+            }
+        }
+    }
     use std::sync::{mpsc, Arc, Mutex};
 
     #[derive(Default, Clone)]
@@ -136,14 +153,27 @@ pub mod tests {
         pub calls: Arc<Mutex<Vec<String>>>,
         pub fail_unblock: u32,
         pub fail_start: bool,
+        /// The first N starts fail (shared between clones, so it counts across hotspot starts).
+        pub fail_first_starts: Arc<std::sync::atomic::AtomicU32>,
+        /// `ready_to_start` says "not yet" this many times.
+        pub not_ready_calls: Arc<std::sync::atomic::AtomicU32>,
+        /// Adapters the mock reports; `None` = a Wi-Fi adapter that can host a hotspot, plus a VPN.
+        pub adapters: Option<Vec<Adapter>>,
+    }
+
+    pub fn adapter(name: &str, kind: AdapterKind, ap: bool) -> Adapter {
+        Adapter { name: name.into(), kind, link_up: true, has_ipv4: true, supports_ap: ap }
     }
     impl Backend for Mock {
         fn list_adapters(&self) -> Result<Vec<Adapter>, BackendError> {
-            Ok(vec![])
+            Ok(self.adapters.clone().unwrap_or_else(|| vec![adapter("wlan0", AdapterKind::Wifi, true), adapter("tun0", AdapterKind::Vpn, false)]))
+        }
+        fn ready_to_start(&self, _: &HotspotConfig) -> bool {
+            !take_one(&self.not_ready_calls)
         }
         fn start_ap(&mut self, _: &HotspotConfig) -> Result<(), BackendError> {
             self.calls.lock().unwrap().push("start".into());
-            if self.fail_start {
+            if self.fail_start || take_one(&self.fail_first_starts) {
                 return Err(BackendError::Other("boom".into()));
             }
             Ok(())
@@ -195,7 +225,7 @@ pub mod tests {
         HotspotConfig {
             ssid: "t".into(), password: "password1".into(), source_adapter: "tun0".into(),
             ap_adapter: "wlan0".into(), band: Band::Auto, channel: None, security: Security::Wpa2,
-            hidden: false, max_clients: None, country_code: None, dns_servers: vec![],
+            hidden: false, max_clients: None, country_code: None, dns_servers: vec![], autostart: false,
         }
     }
 

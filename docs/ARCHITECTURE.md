@@ -75,3 +75,19 @@ per line; types in `airhop-core::ipc`).
 - **Blocks are remembered.** They are stored with the device and applied after the access point is up but
   before any traffic is allowed; if one cannot be applied the hotspot refuses to start.
 
+## Hotspot adapter, start at boot, errors
+- **Hotspot adapter.** The GUI offers the Wi-Fi adapters that can host an access point (plus "Automatic"). The service
+  checks the choice before starting and says why a bad one is refused (missing, not Wi-Fi, no AP mode). A separate
+  adapter has its own radio, so it avoids the one-channel limit of a single card.
+- **Start at boot.** Starting a hotspot with `autostart` set makes the service save that config to
+  `/var/lib/airhop/autostart.json` (root-only, atomic) and run `systemctl enable airhop.service`; starting without it
+  removes both. The save happens before the hotspot starts, so a failure is reported instead of silently ignored, and a
+  refused start changes nothing. At service start the saved hotspot is brought up: first wait (up to 40 s) until a
+  one-card Wi-Fi has joined its network, because an AP started first would pin the card to its own channel and stop it
+  from joining; then up to 5 attempts, since adapters and VPNs appear at different speeds. The unit is only enabled
+  while the setting is on; otherwise it still starts on demand through the socket.
+- **Errors.** `friendly.rs` turns raw failures (hostapd/dnsmasq/nft output, OS errors) into a cause and a fix, and keeps
+  the raw text underneath as "Details".
+- **First-run password.** The GUI generates a random `xxxx-xxxx-xxxx` password the first time (from `/dev/urandom`,
+  without modulo bias); nothing is hard-coded.
+

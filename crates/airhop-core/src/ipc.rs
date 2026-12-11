@@ -23,6 +23,9 @@ pub enum Request {
     RenameDevice { mac: String, name: Option<String> },
     /// Remove a device that is not connected from the history.
     ForgetDevice { mac: String },
+    /// Stop starting the hotspot at boot (does not stop a running hotspot). Requires authorisation.
+    /// Starting at boot is switched on by starting a hotspot whose config has `autostart` set.
+    DisableAutostart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

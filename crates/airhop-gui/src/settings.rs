@@ -24,6 +24,9 @@ pub struct Settings {
     pub dns_index: i32,
     pub custom_dns: String,
     pub advanced_open: bool,
+    /// Wi-Fi adapter that hosts the hotspot; `None` = automatic.
+    pub ap_adapter: Option<String>,
+    pub autostart: bool,
 }
 
 pub fn default_path() -> Option<PathBuf> {

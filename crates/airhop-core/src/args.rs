@@ -4,7 +4,7 @@ use crate::config::{Band, HotspotConfig, Security};
 
 pub const HOTSPOT_OPTIONS: &str = "--ssid NAME --password PASS --source IFACE [--ap IFACE]
         [--security wpa2|wpa3|mixed] [--band 2.4|5|auto] [--channel N] [--hidden]
-        [--max-clients N] [--country XX] [--dns IP,IP]";
+        [--max-clients N] [--country XX] [--dns IP,IP] [--autostart]";
 
 /// Parses hotspot options. Does not validate; call [`HotspotConfig::validate`].
 pub fn parse_hotspot_args(args: &[String]) -> Result<HotspotConfig, String> {
@@ -20,6 +20,7 @@ pub fn parse_hotspot_args(args: &[String]) -> Result<HotspotConfig, String> {
         max_clients: None,
         country_code: None,
         dns_servers: vec![],
+        autostart: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -47,6 +48,7 @@ pub fn parse_hotspot_args(args: &[String]) -> Result<HotspotConfig, String> {
             }
             "--channel" => cfg.channel = Some(val()?.parse().map_err(|_| "bad channel")?),
             "--hidden" => cfg.hidden = true,
+            "--autostart" => cfg.autostart = true,
             "--max-clients" => cfg.max_clients = Some(val()?.parse().map_err(|_| "bad max-clients")?),
             "--country" => cfg.country_code = Some(val()?),
             "--dns" => cfg.dns_servers = val()?.split(',').map(String::from).collect(),
@@ -67,9 +69,9 @@ mod tests {
     #[test]
     fn parses_options() {
         let c = parse_hotspot_args(&v(&["--ssid", "x", "--password", "password1", "--source", "tun0",
-            "--security", "mixed", "--band", "5", "--hidden", "--max-clients", "4", "--dns", "1.1.1.3,9.9.9.9"])).unwrap();
+            "--security", "mixed", "--band", "5", "--hidden", "--autostart", "--max-clients", "4", "--dns", "1.1.1.3,9.9.9.9"])).unwrap();
         assert_eq!(c.security, Security::Wpa2Wpa3);
-        assert!(c.hidden && c.band == Band::Ghz5 && c.max_clients == Some(4));
+        assert!(c.hidden && c.autostart && c.band == Band::Ghz5 && c.max_clients == Some(4));
         assert_eq!(c.dns_servers.len(), 2);
     }
 

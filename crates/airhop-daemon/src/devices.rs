@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -277,24 +275,14 @@ impl DeviceStore {
         self.dirty_counters = false;
         self.last_save = Instant::now();
         let Some(path) = &self.path else { return Ok(()) };
-        write_atomic(path, &FileData { version: 1, devices: self.records.values().cloned().collect() })
+        crate::state_file::write_json_atomic(path, &FileData { version: 1, devices: self.records.values().cloned().collect() })
     }
-}
-
-fn write_atomic(path: &Path, data: &FileData) -> io::Result<()> {
-    let dir = path.parent().ok_or_else(|| io::Error::other("no parent directory"))?;
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    let tmp = path.with_extension("json.tmp");
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(data).map_err(io::Error::other)?.as_bytes())?;
-    f.sync_all()?;
-    fs::rename(tmp, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn live(mac: &str, rx: u64, tx: u64) -> LiveDevice {
         LiveDevice { mac: mac.into(), ip: Some("10.77.0.20".into()), rx_bytes: rx, tx_bytes: tx, ..Default::default() }

@@ -1,6 +1,9 @@
 mod auth;
+mod autostart;
 mod controller;
 mod devices;
+mod friendly;
+mod state_file;
 #[cfg(target_os = "linux")]
 mod service;
 #[cfg(target_os = "linux")]
@@ -84,15 +87,14 @@ fn start(args: &[String]) {
     println!("stopped and cleaned up");
 }
 
-/// Device history lives in the service's state directory (`StateDirectory=airhop`, /var/lib/airhop).
-/// Unprivileged development runs keep it in memory only.
+/// The service's state directory (`StateDirectory=airhop`, /var/lib/airhop): device history and the
+/// remembered hotspot for starting at boot. Unprivileged development runs have none (in memory only).
 #[cfg(target_os = "linux")]
-fn device_store(is_root: bool) -> devices::DeviceStore {
-    let dir = std::env::var_os("STATE_DIRECTORY")
+fn state_dir(is_root: bool) -> Option<std::path::PathBuf> {
+    std::env::var_os("STATE_DIRECTORY")
         .map(|d| std::path::PathBuf::from(d.to_string_lossy().split(':').next().unwrap_or("").to_string()))
         .filter(|p| p.is_absolute())
-        .or_else(|| is_root.then(|| std::path::PathBuf::from("/var/lib/airhop")));
-    devices::DeviceStore::new(dir.map(|d| d.join("devices.json")), devices::Oui::system())
+        .or_else(|| is_root.then(|| std::path::PathBuf::from("/var/lib/airhop")))
 }
 
 /// Tells systemd (`Type=notify`) that the socket is accepting connections. No-op outside systemd.
@@ -155,8 +157,16 @@ fn service(args: &[String]) {
         Arc::new(|| Box::new(linux::apply::LinuxBackend::new())),
         Arc::new(|iface: &str| linux::adapters::link_up(iface)),
         linux::monitor::POLL_INTERVAL,
-        device_store(is_root),
+        devices::DeviceStore::new(state_dir(is_root).map(|d| d.join("devices.json")), devices::Oui::system()),
+        autostart::Autostart::new(state_dir(is_root).map(|d| d.join("autostart.json"))),
     );
+
+    // Starting at boot: bring the remembered hotspot back (the unit is only enabled when this is on).
+    if let Some(cfg) = svc.autostart_config() {
+        println!("airhop-daemon: starting the hotspot \"{}\" (start at boot)", cfg.ssid);
+        let svc = svc.clone();
+        std::thread::spawn(move || svc.boot_start(cfg, std::time::Duration::from_secs(40), std::time::Duration::from_secs(10), 5));
+    }
     let authz: service::Authorizer = Arc::new(auth::polkit_authorize_peer);
     let res = service::serve(svc.clone(), listener, authz, &stop, sd_notify_ready);
     svc.stop(); // tear the hotspot down on shutdown

@@ -9,4 +9,10 @@ if [ -d /run/systemd/system ]; then
         ;;
     esac
 fi
+case "$1" in
+purge)
+    # remembered devices and the start-at-boot settings
+    rm -rf /var/lib/airhop
+    ;;
+esac
 exit 0

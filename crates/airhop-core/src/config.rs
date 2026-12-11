@@ -1,20 +1,22 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Band {
     Ghz2_4,
     Ghz5,
+    #[default]
     Auto,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Security {
+    #[default]
     Wpa2,
     Wpa3,
     Wpa2Wpa3,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct HotspotConfig {
     pub ssid: String,
     pub password: String,
@@ -32,6 +34,9 @@ pub struct HotspotConfig {
     pub country_code: Option<String>,
     /// DNS servers handed to clients. Empty = defaults (Cloudflare, Quad9).
     pub dns_servers: Vec<String>,
+    /// Start this hotspot again after the computer boots (the service remembers these settings).
+    #[serde(default)]
+    pub autostart: bool,
 }
 
 impl std::fmt::Debug for HotspotConfig {
@@ -113,7 +118,17 @@ mod tests {
             max_clients: None,
             country_code: None,
             dns_servers: vec![],
+            autostart: false,
         }
+    }
+
+    #[test]
+    fn config_without_autostart_still_loads() {
+        // settings written by an older version have no `autostart` field
+        let mut v = serde_json::to_value(ok()).unwrap();
+        v.as_object_mut().unwrap().remove("autostart");
+        let c: HotspotConfig = serde_json::from_value(v).unwrap();
+        assert!(!c.autostart);
     }
 
     #[test]

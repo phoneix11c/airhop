@@ -562,7 +562,7 @@ export component MainWindow inherits Window {
     // ---- user input ----
     in-out property <int> source-index: 0;
     in-out property <string> ssid: "airhop";
-    in-out property <string> password: "@irh0pe@123";
+    in-out property <string> password;
     in-out property <int> security-index: 0;
     in-out property <int> band-index: 0;
     in-out property <string> channel-text;
@@ -570,6 +570,10 @@ export component MainWindow inherits Window {
     in-out property <string> max-clients-text;
     in-out property <int> dns-index: 0;
     in-out property <string> custom-dns;
+    /// Wi-Fi adapters that can host the hotspot; entry 0 is "Automatic".
+    in property <[string]> ap-options: ["Automatic (recommended)"];
+    in-out property <int> ap-index: 0;
+    in-out property <bool> autostart: false;
     in-out property <bool> advanced-open: false;
     /// Editing settings while the hotspot runs.
     in-out property <bool> show-settings: false;
@@ -581,6 +585,7 @@ export component MainWindow inherits Window {
     callback stop();
     callback refresh();
     callback source-selected(int);
+    callback ap-selected(int);
     callback block-device(string, bool);
     callback rename-device(string, string);
     callback forget-device(string);
@@ -624,7 +629,7 @@ export component MainWindow inherits Window {
     property <length> ring: root.active ? 132px : 92px;
     property <string> form-key: "" + root.source-index + "|" + root.ssid + "|" + root.password + "|" + root.security-index
         + "|" + root.band-index + "|" + root.channel-text + "|" + (root.hidden ? "1" : "0") + "|" + root.max-clients-text
-        + "|" + root.dns-index + "|" + root.custom-dns;
+        + "|" + root.dns-index + "|" + root.custom-dns + "|" + root.ap-index + "|" + (root.autostart ? "1" : "0");
     property <bool> dirty: root.show-settings && root.applied-key != "" && root.applied-key != root.form-key;
     property <bool> live: root.state-kind == "running" || root.state-kind == "paused";
 
@@ -648,6 +653,7 @@ export component MainWindow inherits Window {
         root.show-settings = false;
         root.restart();
     }
+    changed ap-index => { root.ap-selected(root.ap-index); }
     changed state-kind => {
         if (!root.live) {
             root.show-settings = false;
@@ -887,6 +893,12 @@ export component MainWindow inherits Window {
                         spacing: 16px;
                         VerticalLayout {
                             spacing: 6px;
+                            Text { text: "Hotspot adapter"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                            Dropdown { model: root.ap-options; current <=> root.ap-index; }
+                            Caption { text: "The Wi-Fi adapter that creates the hotspot. A separate adapter, such as a USB Wi-Fi dongle, avoids the one-channel limit when your main card is connected to Wi-Fi."; }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
                             Text { text: "Band"; font-size: 13px; font-weight: 600; color: Theme.text; }
                             Segmented { options: ["Auto", "2.4 GHz", "5 GHz"]; current <=> root.band-index; }
                         }
@@ -905,6 +917,16 @@ export component MainWindow inherits Window {
                                 Caption { text: "Devices must type the name to join."; }
                             }
                             Toggle { y: 4px; checked <=> root.hidden; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text { text: "Start when the computer starts"; font-size: 13px; font-weight: 600; color: Theme.text; }
+                                Caption { text: "The hotspot comes back after a reboot with these settings. They are kept in a file only administrators can read."; }
+                            }
+                            Toggle { y: 4px; checked <=> root.autostart; }
                         }
                         VerticalLayout {
                             spacing: 6px;

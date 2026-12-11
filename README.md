@@ -23,13 +23,13 @@ through another adapter. When the adapter comes back, sharing resumes on its own
 
 | Platform | Status |
 |---|---|
-| **Linux** | Working. Developed and tested on Fedora with an Intel Wi-Fi card. Other distributions should work but are untested. |
+| **Linux** | Working. Developed on Fedora with an Intel Wi-Fi card. The `.deb` has also been installed and run on Ubuntu 24.04. Other distributions should work but are untested. |
 | Windows 10+ | Planned |
 | macOS 12+ | Planned, best effort (macOS has no public API for creating an access point) |
 
 ## Latest release
 
-**1.0.4**, the first release. See the [release notes](docs/releases/v1.0.4.md). Check your installed version with `airhop --version`.
+**1.0.5**. See the [release notes](docs/releases/v1.0.5.md) (first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
 
 ## Features
 
@@ -39,7 +39,9 @@ Working today (Linux):
 - **Only the chosen adapter's traffic is shared**, enforced with policy routing and a firewall rule that drops everything else from the hotspot.
 - **Kill switch:** if the chosen adapter's link goes down, client traffic is blocked and resumes automatically when the link returns. The hotspot starts fail-closed too.
 - Your own hotspot name and password; WPA2, WPA3, or both.
-- Advanced settings: band (2.4/5 GHz), channel, hidden network, maximum number of devices, and the DNS servers handed to devices (standard, ad/tracker blocking, malware blocking, or your own).
+- Advanced settings: which Wi-Fi adapter hosts the hotspot (for example a USB dongle), band (2.4/5 GHz), channel, hidden network, maximum number of devices, and the DNS servers handed to devices (standard, ad/tracker blocking, malware blocking, or your own).
+- **Start at boot:** the hotspot can come back by itself after a reboot, with the same settings. On a one-card laptop it waits for the Wi-Fi to connect first.
+- **Clear error messages:** common failures (region not set, a card that can't host a hotspot, a busy DHCP port, a missing program) say what is wrong and what to do.
 - **Connected devices and history:** a live list with each device's name, address and data used, plus everyone who joined before (when they were last seen and their lifetime data). Tap a device to **rename** it, **block** it, or forget it. Blocked devices stay blocked next time, even before they reconnect.
 - **Device names:** Airhop uses the name you give a device, then the name it announces, then its maker (looked up from the MAC address) or operating system, since many phones hide their name behind a private address.
 - Change settings while the hotspot is running: the **Settings** button opens the same form, and a restart applies your changes (with a prompt if you leave with unsaved edits). The new settings are checked before anything is stopped.
@@ -65,7 +67,7 @@ On Fedora:
 sudo dnf install hostapd dnsmasq nftables iw polkit hwdata fontconfig-devel
 ```
 
-On Debian/Ubuntu (untested):
+On Debian/Ubuntu (the packages are checked on Ubuntu 24.04; building from source there is untested):
 
 ```sh
 sudo apt install hostapd dnsmasq nftables iw policykit-1 ieee-data libfontconfig1-dev pkg-config
@@ -87,7 +89,7 @@ runtime dependencies:
 
 ```sh
 sudo dnf install ./target/packaging/airhop-*.rpm       # Fedora / RHEL family
-sudo apt install ./target/packaging/airhop_*.deb       # Debian / Ubuntu (not yet tested)
+sudo apt install ./target/packaging/airhop_*.deb       # Debian / Ubuntu (checked on Ubuntu 24.04)
 ```
 
 The binaries link against the glibc of the machine that built them, so build on the oldest distribution you want to
@@ -124,8 +126,8 @@ changes.
 Device history (names you gave, blocks, when each device was seen) is kept by the service in `/var/lib/airhop/devices.json`,
 readable only by root, so it is recorded even while the window is closed. The history holds at most 500 devices.
 
-The GUI pre-fills a default hotspot name and password for convenience. **Change the password before using
-the hotspot anywhere other people could join it**, since the default is public in this repository.
+The first time you run the GUI it pre-fills the name `airhop` and generates a **random password** (shown with the Show
+button). Change either one whenever you like.
 
 Your settings, including the password, are saved to `~/.config/airhop/settings.json`, readable only by you.
 
@@ -140,11 +142,12 @@ airhop rename aa:bb:cc:dd:ee:ff Dad's phone  # give a device a name (--reset for
 airhop block aa:bb:cc:dd:ee:ff               # cut one device's internet access
 airhop unblock aa:bb:cc:dd:ee:ff
 airhop forget aa:bb:cc:dd:ee:ff             # remove a device from the history
+airhop autostart off                         # stop starting the hotspot at boot
 airhop stop
 ```
 
 `airhop start` also accepts `--ap IFACE`, `--security wpa2|wpa3|mixed`, `--band 2.4|5|auto`, `--channel N`,
-`--hidden`, `--max-clients N`, `--country XX` and `--dns IP,IP`.
+`--hidden`, `--max-clients N`, `--country XX`, `--dns IP,IP` and `--autostart` (start this hotspot at boot).
 
 ## How it works
 
@@ -165,7 +168,8 @@ Airhop is split into an unprivileged front end and a small privileged service:
   routes when it stops, or on the next start if it crashed.
 - Clients receive public DNS servers directly, so their DNS queries also travel through the chosen adapter.
 - Blocking a device adds a firewall rule for its MAC address; the device stays associated but nothing it sends is forwarded.
-- The password is written only to a root-only config file and is never logged.
+- The password is written only to a root-only config file and is never logged. If you turn on start at boot, the
+  hotspot's settings (including the password) are kept in `/var/lib/airhop/autostart.json`, readable only by root.
 
 More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -187,6 +191,9 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **Start fails.** The error is shown in the GUI and printed by `airhop start`. On SELinux systems, look for
   denials with `sudo journalctl -u airhop -b | grep -i avc`.
 - **The hotspot is not visible on an older phone.** See the channel limitation above.
+- **"Your Wi-Fi region isn't set".** Run `sudo iw reg set XX` once, with your two-letter country code.
+- **The hotspot doesn't come back after a reboot.** Check that "Start when the computer starts" is on, and look at
+  `sudo journalctl -u airhop -b`. On a one-card laptop the hotspot waits up to 40 seconds for the Wi-Fi to connect.
 
 ## Project layout
 

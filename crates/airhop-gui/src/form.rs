@@ -19,6 +19,9 @@ pub struct Form {
     pub max_clients: String,
     pub dns_index: i32,
     pub custom_dns: String,
+    /// Name of the Wi-Fi adapter that creates the hotspot; empty = automatic.
+    pub ap_adapter: String,
+    pub autostart: bool,
 }
 
 /// DNS presets, in the order shown in the dropdown (index 3 is "Custom").
@@ -61,7 +64,7 @@ pub fn build_config(f: &Form, source: &str) -> Result<HotspotConfig, String> {
         ssid: f.ssid.clone(),
         password: f.password.clone(),
         source_adapter: source.to_string(),
-        ap_adapter: String::new(), // the service picks the Wi-Fi adapter that can host an AP
+        ap_adapter: f.ap_adapter.clone(), // empty: the service picks a Wi-Fi adapter that can host an AP
         band: match f.band_index {
             1 => Band::Ghz2_4,
             2 => Band::Ghz5,
@@ -77,6 +80,7 @@ pub fn build_config(f: &Form, source: &str) -> Result<HotspotConfig, String> {
         max_clients: optional_number(&f.max_clients, "Maximum devices")?,
         country_code: None,
         dns_servers: dns_servers(f.dns_index, &f.custom_dns)?,
+        autostart: f.autostart,
     })
 }
 
@@ -179,6 +183,14 @@ mod tests {
         let c = build_config(&f, "tun0").unwrap();
         assert_eq!((c.security, c.band, c.channel, c.hidden, c.max_clients), (Security::Wpa2Wpa3, Band::Ghz5, Some(36), true, Some(8)));
         assert_eq!(c.dns_servers, ["94.140.14.14", "94.140.15.15"]);
+    }
+
+    #[test]
+    fn adapter_and_autostart_are_passed_on() {
+        let c = build_config(&Form { ap_adapter: "wlx1234".into(), autostart: true, ..form() }, "tun0").unwrap();
+        assert_eq!((c.ap_adapter.as_str(), c.autostart), ("wlx1234", true));
+        let c = build_config(&form(), "tun0").unwrap();
+        assert_eq!((c.ap_adapter.as_str(), c.autostart), ("", false), "empty = automatic");
     }
 
     #[test]

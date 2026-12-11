@@ -316,6 +316,21 @@ impl Backend for LinuxBackend {
         self.route_via(&src)
     }
 
+    fn ready_to_start(&self, cfg: &HotspotConfig) -> bool {
+        // Wi-Fi interfaces on the hotspot's radio (other than our own virtual one)
+        let Some(phy) = adapters::phy_of(&cfg.ap_adapter) else { return true };
+        let Ok(list) = adapters::list_adapters() else { return true };
+        let mut stations = list
+            .iter()
+            .filter(|a| a.kind == AdapterKind::Wifi && a.name != AP_IF && adapters::phy_of(&a.name).as_deref() == Some(phy.as_str()))
+            .peekable();
+        if stations.peek().is_none() {
+            return true;
+        }
+        // ready once any of them has joined a network (it then has a channel)
+        stations.any(|a| run("iw", &["dev", &a.name, "info"]).ok().and_then(|i| plan::parse_channel(&i)).is_some())
+    }
+
     fn notice(&self) -> Option<String> {
         self.notice.clone()
     }
