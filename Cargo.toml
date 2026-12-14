@@ -5,6 +5,7 @@ members = [
     "crates/airhop-daemon",
     "crates/airhop-gui",
     "crates/airhop-cli",
+    "crates/airhop-winprobe",
 ]
 
 [workspace.package]
