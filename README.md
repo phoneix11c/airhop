@@ -29,7 +29,7 @@ through another adapter. When the adapter comes back, sharing resumes on its own
 
 ## Latest release
 
-**1.0.5**. See the [release notes](docs/releases/v1.0.5.md) (first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
+**1.0.6**. See the [release notes](docs/releases/v1.0.6.md) (previous: [1.0.5](docs/releases/v1.0.5.md), first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
 
 ## Features
 
@@ -205,7 +205,8 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `crates/airhop-cli` | `airhop` command-line client |
 | `packaging/linux` | systemd units, polkit policy, launcher entry, icon, dev installer |
 | `packaging/rpm`, `packaging/deb`, `packaging/build-packages.sh` | `.rpm` spec, `.deb` metadata and the package builder |
-| `docs` | Architecture, roadmap, screenshots |
+| `docs` | Architecture, roadmap, Windows notes, release notes, screenshots |
+| `.github/workflows` | CI: Linux package build, install and tests; Windows probe build |
 
 Run the tests with `cargo test --workspace`. Most of the logic, including the pause/resume policy and the service
 over a real socket, is tested without root.

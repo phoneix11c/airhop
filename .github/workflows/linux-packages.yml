@@ -1,0 +1,126 @@
+name: Linux packages
+
+# On every push to main, every pull request, and on demand:
+#   - runs the tests,
+#   - builds the .deb on Ubuntu 24.04 and the .rpm on Fedora,
+#   - installs each package for real and removes it again (this catches broken dependencies and install scripts),
+#   - collects both packages with a SHA256SUMS file into one downloadable artifact.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
+      - name: Test
+        run: cargo test --workspace --locked
+
+  deb:
+    name: .deb (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: packaging/build-packages.sh deb
+      - name: Inspect the package
+        run: |
+          dpkg-deb --info target/packaging/airhop_*.deb
+          dpkg-deb --contents target/packaging/airhop_*.deb
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: airhop-deb
+          path: target/packaging/*.deb
+          if-no-files-found: error
+      - name: Install it for real
+        run: |
+          sudo apt-get install -y ./target/packaging/airhop_*.deb
+          airhop --version
+          airhop-daemon --version
+          systemctl is-active airhop.socket
+          # starts the service on demand, through the socket
+          airhop list
+          systemctl is-active airhop.service
+      - name: Remove it again
+        run: |
+          sudo apt-get remove -y airhop
+          if command -v airhop; then echo "airhop is still installed after remove"; exit 1; fi
+          sudo apt-get purge -y airhop
+          # purge also deletes the remembered devices and the start-at-boot settings
+          test ! -e /var/lib/airhop
+
+  rpm:
+    name: .rpm (Fedora)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build tools
+        run: dnf install -y --setopt=install_weak_deps=False git gcc rust cargo rpm-build fontconfig-devel pkgconf-pkg-config findutils tar
+      - uses: actions/checkout@v7
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: packaging/build-packages.sh rpm
+      - name: Inspect the package
+        run: |
+          rpm -qpl target/packaging/airhop-*.rpm
+          rpm -qp --requires target/packaging/airhop-*.rpm | grep -v '^rpmlib' | sort -u
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: airhop-rpm
+          path: target/packaging/*.rpm
+          if-no-files-found: error
+      - name: Install it for real
+        run: |
+          dnf install -y target/packaging/airhop-*.rpm
+          rpm -q airhop
+          airhop --version
+          airhop-daemon --version
+          test -f /usr/lib/systemd/system/airhop.socket
+          test -f /usr/share/polkit-1/actions/org.airhop.policy
+      - name: Remove it again
+        run: |
+          dnf remove -y airhop
+          if command -v airhop; then echo "airhop is still installed after remove"; exit 1; fi
+
+  collect:
+    name: Collect the packages
+    needs: [tests, deb, rpm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: airhop-*
+          path: packages
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd packages
+          sha256sum *.deb *.rpm > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: airhop-linux-packages
+          path: packages/*
+          if-no-files-found: error

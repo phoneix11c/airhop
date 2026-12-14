@@ -56,9 +56,9 @@ IP" page shows in each phase. If you are an agent on the Windows PC, **ask the u
 - Wants a **simple, practical** app, not "so many fancy things". Prefers concise answers and plain language.
 - **Git is the user's.** Do not commit, push or tag unless asked, and do not volunteer commit messages (they will ask). Do not
   change commit attribution. Do not rewrite history.
-- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.0.5**). During
-  the Windows work **do not bump per change**. When the user confirms everything works on Windows, bump to **1.2.0**, rebuild,
-  and write `docs/releases/v1.2.0.md` (copy the style of `docs/releases/v1.0.5.md`; update the "Latest release" line in
+- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.0.6**: the user asked for this bump when the Linux package CI was added). During
+  the Windows work **do not bump per change** unless the user asks. When the user confirms everything works on Windows, bump to **1.2.0**, rebuild,
+  and write `docs/releases/v1.2.0.md` (copy the style of `docs/releases/v1.0.6.md`; update the "Latest release" line in
   `README.md`). After that, the rule returns to "bump the last number with every change" until the user says otherwise.
 - Be honest about what was and was not verified. State clearly when something was only type-checked or simulated.
 - Ask before destructive or outward-facing actions (anything touching the user's machine settings, network, or accounts).
@@ -66,7 +66,8 @@ IP" page shows in each phase. If you are an agent on the Windows PC, **ask the u
 ## Repository map
 
 ```
-Cargo.toml                workspace; version lives here (line ~11); [profile.release] strip + thin LTO
+Cargo.toml                workspace; the version is the `version =` line under [workspace.package] (find it with grep, do not
+                          rely on a line number: it moves); [profile.release] strip + thin LTO
 .cargo/config.toml        Windows: static C runtime (no VC++ redistributable needed)
 crates/
   airhop-core/            shared: adapter model, HotspotConfig + validation, state machine, IPC messages (ipc.rs),
@@ -81,7 +82,9 @@ packaging/
   linux/                  systemd units, polkit policy, .desktop, icon, dev installer
   rpm/ deb/ build-packages.sh   builds .rpm and .deb from release binaries (Linux only)
 docs/                     ARCHITECTURE.md, ROADMAP.md, WINDOWS.md, releases/, screenshots/
-.github/workflows/        windows-probe.yml (builds the probe .exe)
+.github/workflows/        windows-probe.yml (builds the probe .exe); linux-packages.yml (tests, builds the .deb on Ubuntu 24.04
+                          and the .rpm on Fedora, installs and removes each, collects them with SHA256SUMS as the
+                          "airhop-linux-packages" artifact; runs on push to main, pull requests and manually)
 ```
 
 ## How the Linux version works (the model to mirror on Windows)
@@ -172,4 +175,5 @@ start-at-boot is really on (it currently shows what was last saved in the app).
 - DHCP vendor-class hints (OS guess) depend on dnsmasq's `--log-dhcp` format; the parser is tolerant and only verified against a sample.
 - 4G/5G adapters should work as a source on Linux but were never tried.
 - GitHub Actions shows a harmless Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`;
-  raise the versions when the real Windows installer workflow is written.
+  raise the versions when the real Windows installer workflow is written (`linux-packages.yml` already uses checkout v7,
+  upload-artifact v7, download-artifact v8).

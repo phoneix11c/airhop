@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-cli"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "airhop-core",
  "serde_json",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-core"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-daemon"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "airhop-core",
  "ctrlc",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-gui"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "airhop-core",
  "serde",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "airhop-winprobe"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ctrlc",
  "windows 0.101.0",
