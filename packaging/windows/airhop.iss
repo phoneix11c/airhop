@@ -1,5 +1,5 @@
 ; Airhop installer for Windows (Inno Setup 6).
-; Build:  ISCC /DAppVersion=1.0.5 /DBinDir=..\..\target\release airhop.iss   (see build-installer.ps1)
+; Build:  ISCC /DAppVersion=<version> /DBinDir=..\..\target\release airhop.iss   (see build-installer.ps1)
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"

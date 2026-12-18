@@ -1,7 +1,7 @@
 name: Linux packages
 
 # Builds the .rpm and .deb on a Linux runner, after running the whole test suite.
-# Runs on every push that changes the app (packages are attached to the run, under "Artifacts"), from the
+# Runs on every push that changes the app (the .rpm and the .deb are two separate downloads under "Artifacts"), from the
 # "Actions" tab with "Run workflow" (once this file is on the default branch), and on a tag like v1.2.1: the
 # packages and a SHA256SUMS file are then also attached to the GitHub release for that tag.
 on:
@@ -45,12 +45,21 @@ jobs:
           cd target/packaging
           sha256sum *.rpm *.deb > SHA256SUMS
           cat SHA256SUMS
-      - name: Upload (workflow run)
+      # Two artifacts, so each package downloads as its own zip. Both include SHA256SUMS
+      # (check with: sha256sum -c SHA256SUMS --ignore-missing).
+      - name: Upload the .rpm (workflow run)
         uses: actions/upload-artifact@v4
         with:
-          name: airhop-linux-packages
+          name: airhop-rpm
           path: |
             target/packaging/*.rpm
+            target/packaging/SHA256SUMS
+          if-no-files-found: error
+      - name: Upload the .deb (workflow run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: airhop-deb
+          path: |
             target/packaging/*.deb
             target/packaging/SHA256SUMS
           if-no-files-found: error

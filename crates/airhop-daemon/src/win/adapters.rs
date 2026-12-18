@@ -12,7 +12,7 @@ use windows::Win32::{
 /// What Windows tells us about one adapter.
 #[derive(Debug, Clone)]
 pub struct Raw {
-    /// `{xxxxxxxx-xxxx-...}` lower-case: the id connection profiles and ICS use.
+    /// `{xxxxxxxx-xxxx-...}` lower-case: the id Windows' connection profiles use.
     pub guid: String,
     /// The name shown in Windows ("Wi-Fi", "Ethernet 2"). This is what Airhop calls the adapter.
     pub name: String,

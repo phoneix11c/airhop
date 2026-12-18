@@ -1,6 +1,7 @@
-//! Windows backend. The access point is Windows' own Mobile Hotspot (`NetworkOperatorTetheringManager`);
-//! Internet Connection Sharing (ICS) chooses which adapter the hotspot clients use and is switched off to
-//! pause sharing (the kill switch). Like the Linux backend it starts with traffic blocked.
+//! Windows backend. The access point is Windows' own Mobile Hotspot (`NetworkOperatorTetheringManager`).
+//! Windows Filtering Platform rules (see `wfp`) are the kill switch: hotspot traffic is blocked unless it is
+//! permitted to the chosen source adapter, and pausing removes that permit. Like the Linux backend it starts
+//! with traffic blocked.
 
 use super::{
     adapters::{self, Raw},
@@ -201,7 +202,7 @@ impl Backend for WindowsBackend {
 
         // Windows can only start a hotspot from a connection profile. Adapters that have one (Ethernet,
         // Wi-Fi, mobile) are used directly; otherwise (typically a VPN) start from Windows' own internet
-        // connection and then point ICS at the chosen adapter.
+        // connection; the firewall rules then let the hotspot's traffic leave through the chosen adapter only.
         let own = profile_for(&src);
         let internet = NetworkInformation::GetInternetConnectionProfile().ok();
         if own.is_none() && internet.is_none() {
@@ -216,7 +217,7 @@ impl Backend for WindowsBackend {
         }
 
         let mut last_err = other("could not start the hotspot");
-        for (profile, needs_ics) in candidates {
+        for (profile, uses_windows_connection) in candidates {
             let mgr = match NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile) {
                 Ok(m) => m,
                 Err(e) => {
@@ -247,7 +248,7 @@ impl Backend for WindowsBackend {
             let wfp = Wfp::open().map_err(other)?;
             self.wfp = Some(wfp);
             self.wfp.as_ref().map(|w| w.block_hotspot(&self.hotspot_ifs)).transpose().map_err(other)?;
-            self.notice = needs_ics.then(|| {
+            self.notice = uses_windows_connection.then(|| {
                 format!("Windows shares its own connection; Airhop only lets that traffic leave through {}.", self.source)
             });
             return Ok(());

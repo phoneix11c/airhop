@@ -111,6 +111,7 @@ mod tests {
         let (a, calls, path) = setup("on");
         a.apply(&cfg(true)).unwrap();
         assert_eq!(calls.lock().unwrap().clone(), ["enable airhop.service"]);
+        assert!(path.exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

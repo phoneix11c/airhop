@@ -1,11 +1,14 @@
-//! The Windows side of the service: adapters, the hotspot (Mobile Hotspot + Internet Connection Sharing),
+//! The Windows side of the service: adapters, the hotspot (Mobile Hotspot + firewall kill switch),
 //! the named-pipe server and the Windows-service wrapper.
 
 pub mod adapters;
 pub mod backend;
 pub mod pipe;
+pub mod statedir;
 pub mod svc;
 pub mod wfp;
+
+pub use statedir::prepare_state_dir;
 
 use std::cell::Cell;
 use windows::Win32::System::{
@@ -34,23 +37,4 @@ pub fn init_thread() {
             r.set(true);
         }
     });
-}
-
-/// `%ProgramData%\Airhop`: device history and the remembered start-at-boot hotspot (with its password).
-pub fn state_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into())).join("Airhop")
-}
-
-/// Creates the state directory and restricts it to SYSTEM and Administrators (the password is stored there).
-pub fn prepare_state_dir() -> Option<std::path::PathBuf> {
-    let dir = state_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    let ok = std::process::Command::new("icacls")
-        .arg(&dir)
-        .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    // never keep a password in a directory we could not lock down
-    ok.then_some(dir)
 }

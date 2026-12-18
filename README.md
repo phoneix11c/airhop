@@ -24,12 +24,12 @@ through another adapter. When the adapter comes back, sharing resumes on its own
 | Platform | Status |
 |---|---|
 | **Linux** | Working. Developed on Fedora with an Intel Wi-Fi card. The `.deb` has also been installed and run on Ubuntu 24.04. Other distributions should work but are untested. |
-| **Windows 10+** | Working (1.2.0). Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters. See [Windows notes](docs/WINDOWS.md). |
+| **Windows 10+** | Working. Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters (checked again with 1.2.3). See [Windows notes](docs/WINDOWS.md). |
 | macOS 12+ | Planned, best effort (macOS has no public API for creating an access point) |
 
 ## Latest release
 
-**1.2.1**. See the [release notes](docs/releases/v1.2.1.md) (first Windows release: [1.2.0](docs/releases/v1.2.0.md); Linux [1.0.5](docs/releases/v1.0.5.md), first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
+**1.2.3**. See the [release notes](docs/releases/v1.2.3.md) (previous: [1.2.2](docs/releases/v1.2.2.md), [1.2.1](docs/releases/v1.2.1.md); first Windows release: [1.2.0](docs/releases/v1.2.0.md); Linux [1.0.5](docs/releases/v1.0.5.md), first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
 
 ## Features
 

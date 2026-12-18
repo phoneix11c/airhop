@@ -11,8 +11,8 @@ Only that adapter's traffic is shared. **If the chosen adapter's link goes down,
 traffic is blocked, no fallback to another adapter) and resumes when it is back. This is the core promise; keep it.
 
 - Linux: **done and released** (v1.0.4, v1.0.5). Tested on Fedora (Intel Wi-Fi) and the `.deb` on Ubuntu 24.04.
-- Windows: **done, version 1.2.0** (installer builds and works; tested on Windows 11, Intel Wi-Fi, sharing from Wi-Fi and
-  VPN adapters). macOS: planned last, best effort (no public API to create an access point there).
+- Windows: **done** (first release 1.2.0; **1.2.3 was tested again on a Windows PC by the user and works**). Tested on
+  Windows 11, Intel Wi-Fi, sharing from Wi-Fi and VPN adapters. macOS: planned last, best effort (no public API to create an access point there).
 - Packages are unsigned. Target: Windows 10+ `.exe` installer, macOS 12+ `.dmg`, `.deb`, `.rpm`.
 
 ## Where we are right now (Windows)
@@ -30,7 +30,7 @@ How it works, in short:
 - A Windows service (`AirhopService`, LocalSystem) runs the same controller as Linux; GUI/CLI talk over the named pipe
   `\\.\pipe\airhop`. State in `%ProgramData%\Airhop`.
 - Build the installer: `packaging\windows\build-installer.ps1` (needs Inno Setup 6). Workflow:
-  `.github/workflows/windows-installer.yml` (never run on GitHub yet).
+  `.github/workflows/windows-installer.yml` (it was fixed after its first runs on GitHub; look at the latest run before relying on it).
 
 Lessons (each cost a crash): keep the multi-threaded COM apartment alive for the whole process (`CoIncrementMTAUsage` in
 `win/mod.rs`) or the second hotspot start crashes; run elevated tests with `airhop-daemon --service` in an administrator
@@ -38,8 +38,11 @@ terminal, and stop it before using the installed service (the pipe has one owner
 
 Not tested: Windows 10, other Wi-Fi cards (WPA3, 6 GHz), a VPN whose adapter has no connection profile and no default route
 (then the hotspot has no internet and, by design, no fallback), start at boot after a real reboot, upgrading over an older
-install, the GitHub installer workflow, and the Linux build after the shared-code changes (only `cargo check` for the
-Linux target was run; run `cargo test --workspace` and rebuild the packages on Linux before releasing).
+install and the GitHub installer workflow.
+
+Verified on Linux after the shared-code changes (2026-12-18): the workspace builds without warnings, all 92 tests pass, the
+daemon, CLI and GUI run, and a locked release build produces both packages. The Linux packages workflow
+(`linux-packages.yml`) was confirmed by the user to build the `.rpm` and `.deb` on GitHub.
 
 Known limits on Windows: no per-device block, no hidden network/channel/max devices/custom DNS, no hotspot-adapter choice;
 data used is exact only while one device is connected (Windows counts the hotspot adapter, not each device); a fraction of a
@@ -50,16 +53,18 @@ second between the hotspot coming up and the block rules.
 - Wants a **simple, practical** app, not "so many fancy things". Prefers concise answers and plain language.
 - **Git is the user's.** Do not commit, push or tag unless asked, and do not volunteer commit messages (they will ask). Do not
   change commit attribution. Do not rewrite history.
-- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.2.1**; 1.2.0 was the first Windows
-  release, see `docs/releases/v1.2.0.md`). The rule is again "bump the last number with every
-  change" until the user says otherwise.
+- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.2.3**; 1.2.0 was the first Windows
+  release, see `docs/releases/v1.2.0.md`). The rule is "bump the last number with every change" until the user says
+  otherwise: bump, rebuild the Linux packages, write `docs/releases/v<version>.md`, and update the "Latest release" line in
+  the README. Change the version by matching its **text** (`sed -i 's/^version = "1.2.3"$/version = "1.2.4"/' Cargo.toml`), never
+  by line number: adding a crate has already moved it once and a line-number edit silently did nothing.
 - Be honest about what was and was not verified. State clearly when something was only type-checked or simulated.
 - Ask before destructive or outward-facing actions (anything touching the user's machine settings, network, or accounts).
 
 ## Repository map
 
 ```
-Cargo.toml                workspace; version lives here (line ~11); [profile.release] strip + thin LTO
+Cargo.toml                workspace; the version is the `version =` line under [workspace.package]; [profile.release] strip + thin LTO
 .cargo/config.toml        Windows: static C runtime (no VC++ redistributable needed)
 crates/
   airhop-core/            shared: adapter model, HotspotConfig + validation, state machine, IPC messages (ipc.rs),
@@ -130,5 +135,14 @@ start-at-boot is really on (it currently shows what was last saved in the app).
 - See "Not tested" under "Where we are right now" for what was not verified on Windows.
 - DHCP vendor-class hints (OS guess) depend on dnsmasq's `--log-dhcp` format; the parser is tolerant and only verified against a sample.
 - 4G/5G adapters should work as a source on Linux but were never tried.
-- GitHub Actions shows a harmless Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`;
-  raise the versions when the real Windows installer workflow is written.
+- GitHub Actions shows a harmless Node.js 20 deprecation warning for `actions/checkout@v4`, `actions/upload-artifact@v4`
+  and `softprops/action-gh-release@v2` in both installer workflows; raise the versions when convenient (checkout and
+  upload-artifact were at v7 in 2026-12).
+- Done in 1.2.3 and **tested by the user on a Windows PC (reported working)**: the service checks that `C:\ProgramData\Airhop` is a real folder owned by
+  SYSTEM or Administrators before using it, and moves anything else aside (`win/statedir.rs`; its tests run on the GitHub
+  Windows runner). To re-test by hand: as a normal user create `C:\ProgramData\Airhop` with a file in it, run
+  `sc stop AirhopService` then `sc start AirhopService` in an administrator terminal, and check that the folder was renamed to
+  `Airhop.untrusted-<time>`, that a new `Airhop` exists, that `icacls C:\ProgramData\Airhop` lists only SYSTEM and
+  Administrators, and that the planted file is not in it.
+- Not done, hardening ideas: the firewall rules cover IPv4 forwarding only (test whether the hotspot hands out IPv6 while
+  sharing a VPN); the pipe lets any signed-in user control the hotspot (could be narrowed to interactive users).

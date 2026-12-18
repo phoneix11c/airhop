@@ -32,7 +32,7 @@ fn missing_program(l: &str) -> Option<(&'static str, &'static str)> {
 fn hint(raw: &str) -> Option<String> {
     let l = raw.to_lowercase();
 
-    // Windows (Mobile Hotspot / Internet Connection Sharing)
+    // Windows (Mobile Hotspot and the firewall rules)
     if l.contains("networklimitedconnectivity") || l.contains("has no internet connection to") {
         return Some("The internet connection you chose has no internet access right now. Check that it works (open a web page), then try again.".into());
     }
@@ -51,17 +51,8 @@ fn hint(raw: &str) -> Option<String> {
     if l.contains("operationinprogress") {
         return Some("Windows is still busy changing the hotspot. Wait a few seconds and try again.".into());
     }
-    if l.contains("internet connection sharing is not available") {
-        return Some(
-            "Windows' Internet Connection Sharing is switched off. Open Services (services.msc), set \"Internet Connection Sharing (ICS)\"              to Manual or Automatic and start it, then try again."
-                .into(),
-        );
-    }
     if l.contains("access is denied") || l.contains("0x80070005") {
         return Some("Windows refused the change. The Airhop service needs to run as administrator (it does when installed with the installer).".into());
-    }
-    if l.contains("internet connection sharing does not list") {
-        return Some("Windows can't see the adapter you chose right now. Check that it is connected (a VPN must be connected first), then try again.".into());
     }
 
     if l.contains("no regulatory country") {

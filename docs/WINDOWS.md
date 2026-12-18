@@ -1,6 +1,7 @@
 # Airhop on Windows
 
-Status: **working** (1.2.0). Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters.
+Status: **working**. Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters (first release
+1.2.0; checked again on a Windows PC with 1.2.3).
 
 ## How it works
 
@@ -25,7 +26,10 @@ behind it. So:
 - **Service and control channel:** a Windows service (`AirhopService`, LocalSystem, start type automatic) runs the same
   controller as on Linux. The GUI and CLI talk to it over the named pipe `\\.\pipe\airhop` (same JSON lines as the Unix
   socket). The pipe allows SYSTEM, Administrators and signed-in users, and rejects remote clients. State lives in
-  `%ProgramData%\Airhop` (locked to SYSTEM and Administrators with `icacls`; the folder is not used if that fails).
+  `%ProgramData%\Airhop` (locked to SYSTEM and Administrators with `icacls`; the folder is not used if that fails). Before using it, the service
+  checks that it made the folder: it must be a real folder (not a link) owned by SYSTEM or Administrators. `%ProgramData%`
+  lets any user create folders, so a folder that fails the check (made by someone else first) is renamed to
+  `Airhop.untrusted-<time>`, not deleted, and the service creates a fresh one. If anything fails, nothing is kept on disk.
 - **Data used:** Windows counts bytes for the hotspot adapter as a whole (`GetIfEntry2`), not per device. Bytes are credited
   to a device while it is the only one connected; with several devices they are not credited to any.
 

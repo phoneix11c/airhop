@@ -151,7 +151,7 @@ impl Service {
                     cfg.ap_adapter = a.name.clone();
                     Ok(())
                 }
-                None if cfg!(windows) => Err("No Wi-Fi adapter was found. Airhop needs a Wi-Fi adapter to host the hotspot                              (turn Wi-Fi on in Windows if it is off). A USB Wi-Fi adapter also works."
+                None if cfg!(windows) => Err("No Wi-Fi adapter was found. Airhop needs a Wi-Fi adapter to host the hotspot (turn Wi-Fi on in Windows if it is off). A USB Wi-Fi adapter also works."
                     .into()),
                 None => Err("No Wi-Fi adapter that can host a hotspot was found. Airhop needs a Wi-Fi adapter with access-point \
                              mode (check `iw list` for `* AP`). A USB Wi-Fi dongle that supports it also works."
