@@ -1,6 +1,9 @@
 //! Airhop desktop GUI. A thin client: all privileged work happens in the daemon,
 //! reached through its local socket (see `airhop_core::client`).
 
+// A GUI program on Windows: no console window behind it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 slint::include_modules!();
 
 mod form;
@@ -49,7 +52,7 @@ fn adapter_item(a: &Adapter) -> AdapterItem {
         AdapterKind::Virtual => ("virtual", "Virtual"),
         AdapterKind::Other => ("other", "Other"),
     };
-    AdapterItem { name: a.name.as_str().into(), kind: kind.into(), label: label.into(), up: a.link_up }
+    AdapterItem { name: a.label.as_deref().unwrap_or(&a.name).into(), kind: kind.into(), label: label.into(), up: a.link_up }
 }
 
 fn now_secs() -> u64 {
@@ -106,7 +109,9 @@ fn apply_adapters(ui: &MainWindow, shared: &Arc<Mutex<Shared>>, list: Vec<Adapte
     let items: Vec<AdapterItem> = list.iter().map(adapter_item).collect();
     // Wi-Fi adapters that can host a hotspot; "Automatic" first. A saved adapter that is gone
     // (unplugged dongle) falls back to Automatic.
-    let hosts: Vec<&Adapter> = list.iter().filter(|a| a.kind == AdapterKind::Wifi && a.supports_ap).collect();
+    // (On Windows the hotspot always uses the Wi-Fi adapter Windows picks, so there is nothing to choose.)
+    let hosts: Vec<&Adapter> =
+        list.iter().filter(|a| !cfg!(windows) && a.kind == AdapterKind::Wifi && a.supports_ap).collect();
     let mut ap_names = vec![String::new()];
     ap_names.extend(hosts.iter().map(|a| a.name.clone()));
     let mut ap_labels: Vec<slint::SharedString> = vec!["Automatic (recommended)".into()];
@@ -308,9 +313,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
     // Must come after the window exists (Slint's context is created then) and before it is shown.
     // Matches airhop.desktop so the dock/taskbar shows the right name and icon on Wayland and X11.
+    #[cfg(unix)]
     if let Err(e) = slint::set_xdg_app_id("airhop") {
         eprintln!("warning: could not set the application id (the taskbar icon may be generic): {e}");
     }
+    ui.set_windows(cfg!(windows));
     let shared = Arc::new(Mutex::new(Shared::default()));
 
     // Restore the last used settings (first run keeps the built-in defaults).

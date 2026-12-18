@@ -1,0 +1,26 @@
+name: Windows probe
+
+# Builds the Windows diagnostic (airhop-winprobe.exe) on a Windows runner and attaches it to the run.
+# Start it from the repository's "Actions" tab with "Run workflow", or it runs when the probe changes.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "crates/airhop-winprobe/**"
+      - ".github/workflows/windows-probe.yml"
+      - ".cargo/config.toml"
+      - "Cargo.toml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release -p airhop-winprobe
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: airhop-winprobe
+          path: target/release/airhop-winprobe.exe
+          if-no-files-found: error

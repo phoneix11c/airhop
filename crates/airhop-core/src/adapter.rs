@@ -20,4 +20,8 @@ pub struct Adapter {
     pub has_ipv4: bool,
     /// Whether this adapter can host an access point (Wi-Fi only).
     pub supports_ap: bool,
+    /// A clearer name to show people when the system name says little (Windows calls many VPN adapters
+    /// "Local Area Connection 2"). `name` stays the identifier.
+    #[serde(default)]
+    pub label: Option<String>,
 }

@@ -4,7 +4,9 @@
 
 use crate::state_file::write_json_atomic;
 use airhop_core::config::HotspotConfig;
-use std::{fs, io, path::PathBuf, process::Command};
+use std::{fs, io, path::PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 
 const UNIT: &str = "airhop.service";
 
@@ -15,6 +17,14 @@ pub struct Autostart {
     run: Runner,
 }
 
+/// Windows: the service itself is always set to start with the computer (the installer does that), so
+/// "start at boot" only needs the remembered settings file; there is no unit to enable or disable.
+#[cfg(windows)]
+fn systemctl(_: &[&str]) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn systemctl(args: &[&str]) -> io::Result<()> {
     let out = Command::new("systemctl").args(args).output()?;
     if out.status.success() {
@@ -71,7 +81,6 @@ impl Autostart {
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::PermissionsExt,
         sync::{Arc, Mutex},
     };
 
@@ -102,7 +111,12 @@ mod tests {
         let (a, calls, path) = setup("on");
         a.apply(&cfg(true)).unwrap();
         assert_eq!(calls.lock().unwrap().clone(), ["enable airhop.service"]);
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(a.load(), Some(cfg(true)));
         // starting the same hotspot again changes nothing
         a.apply(&cfg(true)).unwrap();

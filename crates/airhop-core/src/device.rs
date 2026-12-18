@@ -54,7 +54,7 @@ impl Device {
         if let Some(n) = self.custom_name.as_deref().filter(|n| !n.trim().is_empty()) {
             return n.to_string();
         }
-        if let Some(n) = self.hostname.as_deref().filter(|n| !n.trim().is_empty()) {
+        if let Some(n) = self.hostname.as_deref().filter(|n| is_real_name(n)) {
             return n.to_string();
         }
         match (self.vendor.as_deref().map(short_vendor), self.os_hint.as_deref()) {
@@ -65,6 +65,13 @@ impl Device {
             (None, None) => "Unknown device".into(),
         }
     }
+}
+
+/// False for an empty name and for the placeholder "Unknown" that some systems (Windows) report when they
+/// could not find out a device's name.
+pub fn is_real_name(n: &str) -> bool {
+    let n = n.trim();
+    !n.is_empty() && !n.eq_ignore_ascii_case("unknown")
 }
 
 /// Strict `aa:bb:cc:dd:ee:ff` check. MACs end up in firewall rules of a root process.
@@ -130,6 +137,15 @@ mod tests {
         assert!(!valid_mac("aa:bb:cc:dd:ee:gg"));
         assert!(!valid_mac("aa:bb:cc:dd:ee:0f; drop"));
         assert!(!valid_mac(""));
+    }
+
+    #[test]
+    fn placeholder_names_are_not_names() {
+        let mut d = Device { mac: "8e:3d:82:95:86:e3".into(), private_mac: true, hostname: Some("Unknown".into()), ..Default::default() };
+        assert_eq!(d.display_name(), "Device with private address");
+        d.hostname = Some("OG-iPhone".into());
+        assert_eq!(d.display_name(), "OG-iPhone");
+        assert!(!is_real_name("  "));
     }
 
     #[test]

@@ -58,6 +58,9 @@ pub enum Response {
 /// Default local socket path on Linux (the daemon is the only privileged component).
 pub const LINUX_SOCKET_PATH: &str = "/run/airhop/airhop.sock";
 
+/// Default local named pipe on Windows (the service is the only privileged component).
+pub const WINDOWS_PIPE_PATH: &str = r"\\.\pipe\airhop";
+
 /// Largest accepted request line; protects the root daemon from unbounded input.
 pub const MAX_LINE: u64 = 64 * 1024;
 

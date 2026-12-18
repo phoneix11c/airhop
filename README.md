@@ -3,7 +3,7 @@
 **Share one network connection as a Wi-Fi hotspot, and only that connection.**
 
 Airhop is an open-source hotspot app in the spirit of [Connectify Hotspot](https://connectify.me/),
-built in Rust for Linux first (Windows and macOS are planned). Pick **one** network adapter,
+built in Rust for Linux and Windows (macOS is planned). Pick **one** network adapter,
 such as Ethernet, Wi-Fi, OpenVPN, WireGuard or Speedify, and Airhop shares *only that adapter's
 traffic* over a hotspot with the name and password you choose.
 
@@ -24,12 +24,12 @@ through another adapter. When the adapter comes back, sharing resumes on its own
 | Platform | Status |
 |---|---|
 | **Linux** | Working. Developed on Fedora with an Intel Wi-Fi card. The `.deb` has also been installed and run on Ubuntu 24.04. Other distributions should work but are untested. |
-| Windows 10+ | Planned |
+| **Windows 10+** | Working. Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters (checked again with 1.2.3). See [Windows notes](docs/WINDOWS.md). |
 | macOS 12+ | Planned, best effort (macOS has no public API for creating an access point) |
 
 ## Latest release
 
-**1.0.5**. See the [release notes](docs/releases/v1.0.5.md) (first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
+**1.2.3**. See the [release notes](docs/releases/v1.2.3.md) (previous: [1.2.2](docs/releases/v1.2.2.md), [1.2.1](docs/releases/v1.2.1.md); first Windows release: [1.2.0](docs/releases/v1.2.0.md); Linux [1.0.5](docs/releases/v1.0.5.md), first release: [1.0.4](docs/releases/v1.0.4.md)). Check your installed version with `airhop --version`.
 
 ## Features
 
@@ -51,8 +51,19 @@ Working today (Linux):
 - Runs as a background service that starts on demand. The GUI and CLI never run as root, and the hotspot keeps working if the window is closed.
 - `.rpm` and `.deb` packages.
 
-Planned: QR code joining, wired router mode, bridged and repeater modes, per-device speed limits, and the Windows and macOS
-ports. See the [roadmap](docs/ROADMAP.md).
+Planned: QR code joining, wired router mode, bridged and repeater modes, per-device speed limits, and the macOS
+port. See the [roadmap](docs/ROADMAP.md).
+
+## Windows
+
+Install `Airhop-<version>-windows-x64-setup.exe` (Windows 10 or later, 64-bit). It installs the app, the command-line
+tool `airhop`, and a background service (`AirhopService`, starts with Windows). The installer is unsigned, so
+SmartScreen will warn: choose *More info*, then *Run anyway*. Open **Airhop** from the Start menu.
+
+Windows' own Mobile Hotspot creates the access point, and Airhop adds the rule that only the adapter you chose can carry
+the hotspot's traffic, with a kill switch when its link drops. Several options are not available on Windows (hidden
+network, channel, maximum devices, custom DNS, blocking one device, choosing the hotspot adapter), and data used is
+exact per device only while one device is connected. Details: [Windows notes](docs/WINDOWS.md).
 
 ## Requirements (Linux)
 

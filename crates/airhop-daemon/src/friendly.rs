@@ -32,6 +32,29 @@ fn missing_program(l: &str) -> Option<(&'static str, &'static str)> {
 fn hint(raw: &str) -> Option<String> {
     let l = raw.to_lowercase();
 
+    // Windows (Mobile Hotspot and the firewall rules)
+    if l.contains("networklimitedconnectivity") || l.contains("has no internet connection to") {
+        return Some("The internet connection you chose has no internet access right now. Check that it works (open a web page), then try again.".into());
+    }
+    if l.contains("has no connection right now") {
+        return Some("The internet source you chose isn't connected. Connect it first (for a VPN, connect the VPN), pick the adapter that shows as connected, and try again.".into());
+    }
+    if l.contains("wifideviceoff") {
+        return Some("Wi-Fi is turned off in Windows. Turn Wi-Fi on (and airplane mode off), then try again.".into());
+    }
+    if l.contains("radiorestriction") {
+        return Some("Windows is not allowing the Wi-Fi radio to be used for a hotspot right now (airplane mode or a policy). Turn airplane mode off and try again.".into());
+    }
+    if l.contains("bandinterference") {
+        return Some("The chosen Wi-Fi band can't be used right now. Choose Auto for the band and try again.".into());
+    }
+    if l.contains("operationinprogress") {
+        return Some("Windows is still busy changing the hotspot. Wait a few seconds and try again.".into());
+    }
+    if l.contains("access is denied") || l.contains("0x80070005") {
+        return Some("Windows refused the change. The Airhop service needs to run as administrator (it does when installed with the installer).".into());
+    }
+
     if l.contains("no regulatory country") {
         return Some(
             "Your Wi-Fi region isn't set, and the card won't start a hotspot without it. Set it once with \

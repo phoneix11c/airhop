@@ -1,0 +1,63 @@
+name: Windows installer
+
+# Builds the Windows installer (Airhop-<version>-windows-x64-setup.exe) on a Windows runner.
+# Runs on every push that changes the app (the installer is attached to the run, under "Artifacts"), from the
+# "Actions" tab with "Run workflow" (once this file is on the default branch), and on a tag like v1.2.1: the
+# installer and its SHA256 checksum are then also attached to the GitHub release for that tag.
+on:
+  workflow_dispatch:
+  push:
+    # any branch, when something that goes into the installer changed (so a branch like windows-test builds one)
+    branches:
+      - "**"
+    paths:
+      - "crates/**"
+      - "packaging/windows/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/windows-installer.yml"
+    # a version tag (path filters do not apply to tags)
+    tags:
+      - "v*"
+
+# attaching files to a release needs write access to the repository's contents
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make sure Inno Setup is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Test
+        run: cargo test --workspace
+      - name: Build the installer
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1
+      - name: Checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem target/installer/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -Encoding ascii "$($_.FullName).sha256"
+          }
+      - name: Upload (workflow run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: airhop-windows-installer
+          path: |
+            target/installer/*.exe
+            target/installer/*.sha256
+          if-no-files-found: error
+      - name: Attach to the release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/installer/*.exe
+            target/installer/*.sha256

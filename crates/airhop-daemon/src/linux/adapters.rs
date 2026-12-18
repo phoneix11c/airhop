@@ -87,6 +87,7 @@ fn describe(name: &str) -> Adapter {
         link_up: link_up(name),
         has_ipv4: has_ipv4(name),
         supports_ap: kind == AdapterKind::Wifi && wifi_supports_ap(name),
+        label: None,
     }
 }
 

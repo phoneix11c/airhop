@@ -5,10 +5,11 @@ members = [
     "crates/airhop-daemon",
     "crates/airhop-gui",
     "crates/airhop-cli",
+    "crates/airhop-winprobe",
 ]
 
 [workspace.package]
-version = "1.0.5"
+version = "1.2.3"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = ""

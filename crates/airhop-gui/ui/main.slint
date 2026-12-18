@@ -545,6 +545,8 @@ export component MainWindow inherits Window {
     // ---- data from Rust ----
     in property <[AdapterItem]> adapters;
     /// stopped | starting | running | paused | failed | offline
+    /// true on Windows: hides options Windows' Mobile Hotspot cannot honour and shows Windows wording
+    in property <bool> windows: false;
     in property <string> state-kind: "offline";
     /// Error detail (failed start, rejected input). Empty when there is none.
     in property <string> message;
@@ -790,7 +792,7 @@ export component MainWindow inherits Window {
                 // service offline help (only if Airhop's systemd units aren't installed/enabled)
                 if root.state-kind == "offline": Card {
                     title: "ENABLE THE SERVICE";
-                    Caption { text: "Airhop's background service isn't reachable. Run this command once in a terminal:"; }
+                    Caption { text: root.windows ? "Airhop's background service isn't running. Start it from an administrator terminal (or reinstall Airhop):" : "Airhop's background service isn't reachable. Run this command once in a terminal:"; }
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle {
@@ -807,7 +809,7 @@ export component MainWindow inherits Window {
                                 height: parent.height;
                                 vertical-alignment: center;
                                 read-only: true;
-                                text: "sudo systemctl enable --now airhop.socket";
+                                text: root.windows ? "sc start AirhopService" : "sudo systemctl enable --now airhop.socket";
                                 font-size: 13px;
                                 color: Theme.text;
                                 selection-background-color: Theme.brand.with-alpha(0.4);
@@ -891,7 +893,7 @@ export component MainWindow inherits Window {
                     }
                     if root.advanced-open: VerticalLayout {
                         spacing: 16px;
-                        VerticalLayout {
+                        if !root.windows: VerticalLayout {
                             spacing: 6px;
                             Text { text: "Hotspot adapter"; font-size: 13px; font-weight: 600; color: Theme.text; }
                             Dropdown { model: root.ap-options; current <=> root.ap-index; }
@@ -902,13 +904,13 @@ export component MainWindow inherits Window {
                             Text { text: "Band"; font-size: 13px; font-weight: 600; color: Theme.text; }
                             Segmented { options: ["Auto", "2.4 GHz", "5 GHz"]; current <=> root.band-index; }
                         }
-                        VerticalLayout {
+                        if !root.windows: VerticalLayout {
                             spacing: 6px;
                             Input { label: "Channel"; placeholder: "Auto"; text <=> root.channel-text; numeric: true; }
                             Caption { text: "If your Wi-Fi card is connected to a network while sharing, the hotspot must use that network's channel, whatever you choose here."; }
                         }
-                        Input { label: "Maximum devices"; placeholder: "No limit"; text <=> root.max-clients-text; numeric: true; }
-                        HorizontalLayout {
+                        if !root.windows: Input { label: "Maximum devices"; placeholder: "No limit"; text <=> root.max-clients-text; numeric: true; }
+                        if !root.windows: HorizontalLayout {
                             spacing: 12px;
                             VerticalLayout {
                                 horizontal-stretch: 1;
@@ -928,7 +930,7 @@ export component MainWindow inherits Window {
                             }
                             Toggle { y: 4px; checked <=> root.autostart; }
                         }
-                        VerticalLayout {
+                        if !root.windows: VerticalLayout {
                             spacing: 6px;
                             Text { text: "DNS for connected devices"; font-size: 13px; font-weight: 600; color: Theme.text; }
                             Dropdown {
