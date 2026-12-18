@@ -1,11 +1,23 @@
 name: Windows installer
 
 # Builds the Windows installer (Airhop-<version>-windows-x64-setup.exe) on a Windows runner.
-# Start it from the "Actions" tab with "Run workflow" (the installer is attached to the run), or push a tag
-# like v1.2.1: the installer and its SHA256 checksum are then also attached to the GitHub release for that tag.
+# Runs on every push that changes the app (the installer is attached to the run, under "Artifacts"), from the
+# "Actions" tab with "Run workflow" (once this file is on the default branch), and on a tag like v1.2.1: the
+# installer and its SHA256 checksum are then also attached to the GitHub release for that tag.
 on:
   workflow_dispatch:
   push:
+    # any branch, when something that goes into the installer changed (so a branch like windows-test builds one)
+    branches:
+      - "**"
+    paths:
+      - "crates/**"
+      - "packaging/windows/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/windows-installer.yml"
+    # a version tag (path filters do not apply to tags)
     tags:
       - "v*"
 
