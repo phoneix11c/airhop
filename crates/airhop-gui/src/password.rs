@@ -1,6 +1,5 @@
 //! Random hotspot password for the first run, so no password ships in the source.
 
-use std::{fs::File, io::Read};
 
 /// No look-alike characters (0/O, 1/l/I) and no vowels-plus-digits oddities: easy to read out and type
 /// on a phone. 31 characters.
@@ -25,10 +24,19 @@ pub fn from_bytes(bytes: &[u8]) -> Option<String> {
     Some(out)
 }
 
-/// A new random password from the system's randomness. `None` only if `/dev/urandom` can't be read.
+/// A new random password from the system's randomness. `None` only if that can't be read.
+#[cfg(unix)]
 pub fn generate() -> Option<String> {
+    use std::{fs::File, io::Read};
     let mut buf = [0u8; 64]; // plenty: ~3% of bytes are skipped, 12 are needed
     File::open("/dev/urandom").ok()?.read_exact(&mut buf).ok()?;
+    from_bytes(&buf)
+}
+
+#[cfg(windows)]
+pub fn generate() -> Option<String> {
+    let mut buf = [0u8; 64];
+    getrandom::getrandom(&mut buf).ok()?;
     from_bytes(&buf)
 }
 

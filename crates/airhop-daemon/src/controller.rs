@@ -162,7 +162,7 @@ pub mod tests {
     }
 
     pub fn adapter(name: &str, kind: AdapterKind, ap: bool) -> Adapter {
-        Adapter { name: name.into(), kind, link_up: true, has_ipv4: true, supports_ap: ap }
+        Adapter { name: name.into(), kind, link_up: true, has_ipv4: true, supports_ap: ap, label: None }
     }
     impl Backend for Mock {
         fn list_adapters(&self) -> Result<Vec<Adapter>, BackendError> {

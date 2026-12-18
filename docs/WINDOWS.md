@@ -1,65 +1,71 @@
 # Airhop on Windows
 
-Status: **in progress.** Step 1 is a diagnostic program (`airhop-winprobe.exe`) that finds out what a given Windows PC
-can do. The real app is built after its results are in.
+Status: **working** (1.2.0). Tested on Windows 11 with an Intel Wi-Fi card, sharing from Wi-Fi and from VPN adapters.
 
-## The approach
+## How it works
 
-Windows has no hostapd or nftables. It does have two features that together can do the job:
+Windows has no hostapd or nftables, and its own Mobile Hotspot does not let other programs control the internet sharing
+behind it. So:
 
-- **Mobile Hotspot** (the `NetworkOperatorTetheringManager` API) creates the access point: name, password, band,
-  WPA2/WPA3, a list of connected devices, start and stop. It needs no administrator rights.
-- **Internet Connection Sharing (ICS)** decides which adapter's connection the hotspot clients use. Mobile Hotspot picks a
-  *connection profile*, and some adapters (VPNs in particular) have none. ICS can be pointed at any adapter, so it is how
-  a VPN would be the source. It needs administrator rights, which is what the background service is for.
+- **Access point:** Windows' **Mobile Hotspot** (`NetworkOperatorTetheringManager`, a WinRT API) creates the hotspot:
+  name, password, band, WPA2/WPA3 if the driver supports it, and the list of connected devices.
+- **Only the chosen adapter, and the kill switch:** the **Windows Filtering Platform** (WFP, the engine under Windows
+  Firewall). At the forward layer (`FWPM_LAYER_IPFORWARD_V4`), in an Airhop sublayer:
+  - *Block* filters drop everything forwarded from or to the hotspot's virtual adapters ("Microsoft Wi-Fi Direct Virtual
+    Adapter"). They are persistent, so a crash of the service leaves the hotspot blocked.
+  - *Permit* filters allow hotspot traffic to and from the chosen source adapter only. They live in a dynamic WFP session,
+    so Windows removes them if the service dies.
+  - Sharing is "on" while the permits exist and "paused" without them. Source adapter changes (a VPN reconnecting with a
+    new interface number) are handled because the interface number is looked up again on every resume.
+  - The hotspot starts blocked. There is a short gap (a fraction of a second) between Windows bringing the hotspot up and
+    the block rules being added.
+- **Why not Internet Connection Sharing (ICS)?** The first plan used ICS to choose the source and to pause. On a real PC the
+  Mobile Hotspot does not appear as ICS roles (`INetSharingConfiguration` reports nothing shared while the hotspot is on) and
+  Windows refuses to switch sharing on again (error `0x80040201`), so an ICS "pause" would only look like it worked.
+- **Service and control channel:** a Windows service (`AirhopService`, LocalSystem, start type automatic) runs the same
+  controller as on Linux. The GUI and CLI talk to it over the named pipe `\\.\pipe\airhop` (same JSON lines as the Unix
+  socket). The pipe allows SYSTEM, Administrators and signed-in users, and rejects remote clients. State lives in
+  `%ProgramData%\Airhop` (locked to SYSTEM and Administrators with `icacls`; the folder is not used if that fails).
+- **Data used:** Windows counts bytes for the hotspot adapter as a whole (`GetIfEntry2`), not per device. Bytes are credited
+  to a device while it is the only one connected; with several devices they are not credited to any.
 
-The architecture is the same as on Linux: an elevated **Windows service** does the work and an unprivileged GUI and CLI
-talk to it (over a named pipe instead of a Unix socket).
-
-What the probe has to prove before building all of that:
-
-1. Windows allows sharing from the adapter you want (Ethernet, Wi-Fi, mobile broadband).
-2. A VPN adapter can be made the sharing source with ICS, and sharing can be **paused and resumed** (our pause when the
-   chosen adapter loses its link).
-3. How much of the Linux feature set Windows can offer.
-
-## Expected differences from Linux
+## Differences from Linux
 
 | Feature | Windows |
 |---|---|
-| Choose the source adapter | Yes (Mobile Hotspot profile, or ICS for adapters without one) |
-| Name, password, 2.4/5/6 GHz | Yes |
-| WPA2 / WPA3 | Depends on the Windows version and driver |
-| Pause when the source link drops | Planned through ICS (the probe tests whether it works) |
-| Connected devices list | Yes (name and MAC) |
-| Block a device, hidden network, max devices, channel, custom DNS | Probably not available through Windows' hotspot |
-| Choose which Wi-Fi adapter hosts the hotspot | Recent Windows 11 only |
+| Choose the source adapter (Ethernet, Wi-Fi, mobile, VPN) | Yes. Adapters Windows has a connection profile for are used directly; others (typically a VPN) share Windows' own connection, and the rules only let the traffic leave through the chosen adapter |
+| Name, password, 2.4/5 GHz | Yes |
+| WPA2 / WPA3 | WPA2 everywhere; WPA3 only if the driver supports it (a clear message otherwise) |
+| Pause when the source link drops, resume | Yes (WFP rules) |
+| Connected devices list, names, history, rename | Yes (name and address from Windows) |
+| Data used per device | Exact with one device connected, see above |
+| Block a single device | No |
+| Hidden network, channel, maximum devices, custom DNS | No (hidden in the app) |
+| Choose which Wi-Fi adapter hosts the hotspot | No (Windows picks it) |
+| Start at boot | Yes (the service always starts; the hotspot starts if the saved settings say so) |
 
-These will be confirmed (or corrected) by what the probe reports.
+## Building
 
-## Running the probe on your Windows PC
+Needs Rust (MSVC), the Visual Studio Build Tools "Desktop development with C++", and Inno Setup 6
+(`winget install JRSoftware.InnoSetup`). Then:
 
-1. **Get `airhop-winprobe.exe`.** Push the repository to GitHub, open the **Actions** tab, pick *Windows probe*, press
-   **Run workflow**, and when it finishes download the `airhop-winprobe` artifact from the run. (Or, with Rust and the
-   Visual Studio Build Tools installed, run `cargo build --release -p airhop-winprobe` on the PC.)
-2. Open **PowerShell as administrator** in the folder with the file.
-3. **Read-only report** (changes nothing):
-   ```
-   .\airhop-winprobe.exe
-   ```
-4. **Real test hotspot** from your normal connection, using its adapter name as listed in step 3 (for example `Wi-Fi` or
-   `Ethernet`). It starts a hotspot named `airhop-test` (password `airhop-test-123`) for 40 seconds and then stops it.
-   Join it with a phone and check that the internet works:
-   ```
-   .\airhop-winprobe.exe --try-hotspot --source "Ethernet"
-   ```
-5. **The VPN experiment** (only if you have a VPN installed): connect the VPN first, then name its adapter. The probe
-   starts the hotspot, makes the VPN the source, then pauses sharing and resumes it, 40 seconds per phase, and restores
-   your sharing setup at the end. On the phone, note what an "what is my IP" page shows in each phase:
-   ```
-   .\airhop-winprobe.exe --try-hotspot --source "Ethernet" --ics-source "<VPN adapter name>"
-   ```
-6. Each run writes `airhop-probe-report.txt` in the current folder. Send that file, plus what you saw on the phone in
-   each phase.
+```
+packaging\windows\build-installer.ps1
+```
 
-If a run leaves the hotspot on, turn it off in **Settings > Network & internet > Mobile hotspot**.
+which builds the release programs and writes `target\installer\Airhop-<version>-windows-x64-setup.exe`. The workflow
+`.github/workflows/windows-installer.yml` does the same on GitHub.
+
+The installer is unsigned (SmartScreen warns). It creates the service, with restart-on-failure, starts it, and on uninstall
+stops and deletes it and removes `%ProgramData%\Airhop`.
+
+## Development
+
+- `airhop-daemon --service` runs the service in an **administrator** terminal (do not run it while the installed service
+  runs: the pipe can only have one owner).
+- `airhop-daemon --start --ssid X --password Y --source "Wi-Fi"` runs one hotspot in the foreground until Ctrl-C.
+- `airhop-daemon --list`, `--watch <adapter>` as on Linux.
+- `airhop-winprobe.exe` is the original diagnostic (read-only report; `--try-hotspot` starts a throwaway hotspot).
+- Lessons that cost time: WinRT needs the multi-threaded apartment kept alive for the whole process
+  (`CoIncrementMTAUsage`), or the second hotspot start crashes; the Windows sharing COM objects (ICS) crash if their
+  connection objects are released early.

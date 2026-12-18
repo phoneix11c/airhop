@@ -1,8 +1,7 @@
 # Airhop: handoff and working notes
 
-Read this first. It is written for the next coding agent (and for people) picking up the project. The previous session ran
-on a Linux (Fedora) machine, which could **not** build or run Windows code. **You are probably on the Windows PC now: the
-current job is to test and build the Windows version.** See "Where we are right now".
+Read this first. It is written for the next coding agent (and for people) picking up the project. Linux was built on a
+Fedora machine; Windows was then built and tested on a Windows 11 PC (see "Where we are right now").
 
 ## What Airhop is
 
@@ -12,54 +11,48 @@ Only that adapter's traffic is shared. **If the chosen adapter's link goes down,
 traffic is blocked, no fallback to another adapter) and resumes when it is back. This is the core promise; keep it.
 
 - Linux: **done and released** (v1.0.4, v1.0.5). Tested on Fedora (Intel Wi-Fi) and the `.deb` on Ubuntu 24.04.
-- Windows: **in progress** (diagnostic step done, real app not started). macOS: planned last, best effort (no public API to
-  create an access point there).
+- Windows: **done, version 1.2.0** (installer builds and works; tested on Windows 11, Intel Wi-Fi, sharing from Wi-Fi and
+  VPN adapters). macOS: planned last, best effort (no public API to create an access point there).
 - Packages are unsigned. Target: Windows 10+ `.exe` installer, macOS 12+ `.dmg`, `.deb`, `.rpm`.
 
 ## Where we are right now (Windows)
 
-1. `crates/airhop-winprobe` is a command-line diagnostic (no window) that reports what a Windows PC can do, and has opt-in
-   experiments that start a real throwaway hotspot. It is built by `.github/workflows/windows-probe.yml` on GitHub and
-   built fine (run #1 succeeded). It has **not been run on Windows yet**. That run is the next step.
-2. The real Windows app is **not written**. Do not start it before reading the probe results: Windows has several
-   incompatible ways to make a hotspot and the right one depends on the Windows version, the Wi-Fi driver and whether a VPN
-   can be the source.
+The Windows app is written, installs from `Airhop-<version>-windows-x64-setup.exe` and was confirmed working by the user
+(hotspot from Wi-Fi and from a VPN, kill switch, devices list, data used). Full description: `docs/WINDOWS.md`.
 
-### Run the probe (on the Windows PC, PowerShell as administrator)
+How it works, in short:
+- **Mobile Hotspot** (`NetworkOperatorTetheringManager`) makes the access point.
+- **Windows Filtering Platform** rules (`crates/airhop-daemon/src/win/wfp.rs`) are the kill switch and the "only this adapter"
+  rule: persistent block filters for the hotspot's virtual adapters, plus permit filters (dynamic session, so they vanish
+  if the service dies) to and from the chosen source adapter. Pause = remove the permits.
+- **ICS does not work** for this (the plan in older notes): while Mobile Hotspot is on, ICS shows no roles and refuses
+  to enable sharing (`0x80040201`); an ICS "pause" would only look like it worked. Do not go back to it.
+- A Windows service (`AirhopService`, LocalSystem) runs the same controller as Linux; GUI/CLI talk over the named pipe
+  `\\.\pipe\airhop`. State in `%ProgramData%\Airhop`.
+- Build the installer: `packaging\windows\build-installer.ps1` (needs Inno Setup 6). Workflow:
+  `.github/workflows/windows-installer.yml` (never run on GitHub yet).
 
-```
-cargo build --release -p airhop-winprobe          # or download the "airhop-winprobe" artifact from the GitHub Action
-.\target\release\airhop-winprobe.exe                                  # read-only report, changes nothing
-.\target\release\airhop-winprobe.exe --try-hotspot --source "Ethernet"   # real test hotspot "airhop-test" / "airhop-test-123"
-.\target\release\airhop-winprobe.exe --try-hotspot --source "Ethernet" --ics-source "<VPN adapter name>"
-```
-Each run writes `airhop-probe-report.txt` in the current folder (the second and third runs overwrite it: copy it between runs).
-Options: `--seconds N` (phase length, default 40), `--ssid`, `--password`, `--target-adapter` (host the hotspot on a specific
-Wi-Fi adapter; needs a recent Windows 11). Full options: `airhop-winprobe --help`. Details also in `docs/WINDOWS.md`.
+Lessons (each cost a crash): keep the multi-threaded COM apartment alive for the whole process (`CoIncrementMTAUsage` in
+`win/mod.rs`) or the second hotspot start crashes; run elevated tests with `airhop-daemon --service` in an administrator
+terminal, and stop it before using the installed service (the pipe has one owner).
 
-The VPN experiment runs three phases (sharing / paused / resumed) and needs a person with a phone to note what a "what is my
-IP" page shows in each phase. If you are an agent on the Windows PC, **ask the user to do the phone part** and report back.
+Not tested: Windows 10, other Wi-Fi cards (WPA3, 6 GHz), a VPN whose adapter has no connection profile and no default route
+(then the hotspot has no internet and, by design, no fallback), start at boot after a real reboot, upgrading over an older
+install, the GitHub installer workflow, and the Linux build after the shared-code changes (only `cargo check` for the
+Linux target was run; run `cargo test --workspace` and rebuild the packages on Linux before releasing).
 
-### What to look for in the results, and what it decides
-
-| Question | Where to look | If yes | If no |
-|---|---|---|---|
-| Does Windows allow sharing from the adapter (Ethernet / Wi-Fi / mobile)? | report: "can share from : ENABLED" per profile; `--try-hotspot` result `Success` | Mobile Hotspot API is the base for the access point | Investigate the status code (`WiFiDeviceOff`, `NetworkLimitedConnectivity`, ...); consider netsh hosted network (deprecated, driver dependent) |
-| Does a VPN adapter have a connection profile? | "Connections Windows can share from" lists it with a capability | Use Mobile Hotspot directly for it | Bind it with ICS after the hotspot is up (`--ics-source`) |
-| Does the ICS rebinding work and does the phone get the **VPN's** IP in phase 1? | `--ics-source` output + phone | ICS is the source-selection mechanism | Rethink VPN sharing (see "Open questions") |
-| Does **pause** (phase 2: sharing off, hotspot still on) cut the phone's internet and **resume** (phase 3) restore it? | phone | Use `DisableSharing`/`EnableSharing` as the pause/resume | Need another kill switch, e.g. Windows Firewall/WFP rules on the hotspot subnet |
-| Which bands/security does the card support, can it host the hotspot while connected to Wi-Fi? | "Hotspot (Mobile Hotspot) status and features", `netsh wlan show drivers` | Offer those options in the GUI | Hide the options |
-| Does `--target-adapter` work (choose which Wi-Fi adapter hosts)? | `--try-hotspot --target-adapter ...` | Offer the "Hotspot adapter" dropdown on Windows | Hide it on Windows |
+Known limits on Windows: no per-device block, no hidden network/channel/max devices/custom DNS, no hotspot-adapter choice;
+data used is exact only while one device is connected (Windows counts the hotspot adapter, not each device); a fraction of a
+second between the hotspot coming up and the block rules.
 
 ## The user and how to work with them
 
 - Wants a **simple, practical** app, not "so many fancy things". Prefers concise answers and plain language.
 - **Git is the user's.** Do not commit, push or tag unless asked, and do not volunteer commit messages (they will ask). Do not
   change commit attribution. Do not rewrite history.
-- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.0.5**). During
-  the Windows work **do not bump per change**. When the user confirms everything works on Windows, bump to **1.2.0**, rebuild,
-  and write `docs/releases/v1.2.0.md` (copy the style of `docs/releases/v1.0.5.md`; update the "Latest release" line in
-  `README.md`). After that, the rule returns to "bump the last number with every change" until the user says otherwise.
+- **Versioning:** the workspace version is the single `version = "x.y.z"` in the root `Cargo.toml` (currently **1.2.1**; 1.2.0 was the first Windows
+  release, see `docs/releases/v1.2.0.md`). The rule is again "bump the last number with every
+  change" until the user says otherwise.
 - Be honest about what was and was not verified. State clearly when something was only type-checked or simulated.
 - Ask before destructive or outward-facing actions (anything touching the user's machine settings, network, or accounts).
 
@@ -76,12 +69,14 @@ crates/
                           friendly.rs (plain-language errors), state_file.rs, linux/ (adapters, monitor, plan, apply = hostapd/dnsmasq/nft)
   airhop-gui/             Slint desktop app: ui/main.slint, src/main.rs (thin client), form.rs, settings.rs, password.rs
   airhop-cli/             `airhop` command-line client
-  airhop-winprobe/        Windows diagnostic (this is what is being tested now)
+  airhop-winprobe/        Windows diagnostic (read-only report; --try-hotspot starts a throwaway hotspot)
+  (airhop-daemon/src/win/ is the Windows backend: adapters, Mobile Hotspot backend, wfp, pipe server, service)
 packaging/
   linux/                  systemd units, polkit policy, .desktop, icon, dev installer
   rpm/ deb/ build-packages.sh   builds .rpm and .deb from release binaries (Linux only)
+  windows/                Inno Setup script, build-installer.ps1, icon
 docs/                     ARCHITECTURE.md, ROADMAP.md, WINDOWS.md, releases/, screenshots/
-.github/workflows/        windows-probe.yml (builds the probe .exe)
+.github/workflows/        windows-probe.yml (builds the probe .exe), windows-installer.yml (builds the installer)
 ```
 
 ## How the Linux version works (the model to mirror on Windows)
@@ -109,42 +104,6 @@ Key behaviours that must carry over:
 
 More in `docs/ARCHITECTURE.md`.
 
-## Plan for the real Windows app (after the probe results)
-
-Working approach (confirm with the probe): **Mobile Hotspot API** (`Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager`,
-no admin) creates the access point; **Internet Connection Sharing** (`INetSharingManager`, admin) selects the source adapter,
-which is how a VPN becomes the source. Same split design: a **Windows service (LocalSystem)** + unprivileged GUI/CLI.
-
-Stages:
-1. **Make the shared crates build on Windows.** Today these are Unix-only and must be gated or abstracted:
-   `airhop-core/src/client.rs` (`UnixStream`; on Windows a named pipe can be opened with `std::fs::OpenOptions` as a file),
-   `airhop-daemon/src/service.rs` (`UnixListener`, `peer_cred`), `auth.rs` (polkit, `SO_PEERCRED`), `state_file.rs` and
-   `devices.rs` (`std::os::unix::fs` permissions), `main.rs` (`#[cfg(target_os = "linux")]` everywhere), `linux/` backend,
-   `airhop-gui/src/settings.rs` (unix permissions), `password.rs` (`/dev/urandom`: use the `getrandom` crate), `main.rs`
-   (`set_xdg_app_id` is unix-only; the offline hint mentions `systemctl`). Keep `controller.rs`, `devices.rs` logic, `friendly.rs`
-   (add Windows cases), `form.rs` and the Slint UI shared.
-2. **IPC on Windows:** named pipe `\\.\pipe\airhop`, ACL allowing authenticated local users, reject remote clients;
-   authorisation = interactive local user (Mobile Hotspot itself needs no admin), service does the privileged ICS part.
-3. **Windows backend** (`airhop-daemon/src/windows/`): adapters via `GetAdaptersAddresses` (a working version is in
-   `airhop-winprobe/src/win.rs`: reuse it), link monitor (poll or `NotifyIpInterfaceChange`), hotspot via WinRT, source via ICS
-   (use the COM interfaces in `windows::Win32::NetworkManagement::WindowsFirewall`; the probe uses PowerShell as a quick test only),
-   pause/resume per the probe results, device list from `GetTetheringClients`.
-4. **Windows service** (`windows-service` crate), state dir `%ProgramData%\Airhop` locked down with `icacls`
-   (SYSTEM + Administrators), start at boot via the service start type (`sc config ... start= auto`).
-5. **Installer:** an `.exe` installer (Inno Setup is the likely choice) that installs the service, GUI, CLI, Start-menu shortcut
-   and icon (`packaging/linux/airhop.svg/png` are the icon sources); build it in GitHub Actions.
-6. **GUI on Windows:** the Slint GUI should work as is once the transport is abstracted; hide options Windows cannot honour
-   (see the table in `docs/WINDOWS.md`; expected unavailable: hidden SSID, max devices, channel, custom DNS, per-device block).
-7. Docs, README (Windows install), release notes, then the **1.2.0** bump once the user confirms it all works on Windows.
-
-### Open questions the probe should answer
-- Can a VPN adapter (OpenVPN TAP/Wintun, WireGuard, Speedify) be the ICS source reliably, and does ICS survive the VPN
-  reconnecting (the adapter and its GUID can change)?
-- Is ICS "disable = pause" a real kill switch, or can client traffic leak through another adapter? If it can leak, add a Windows
-  Firewall rule set for the hotspot subnet.
-- Does starting the Mobile Hotspot through the API from a service/background process work (it may need a user session)?
-- Wi-Fi + hotspot on the **same** card at the same time (single-channel limit, like Linux) and 5 GHz behaviour.
-
 ## Build, test and verification notes
 
 - Linux: `cargo build --workspace`, `cargo test --workspace` (about 91 tests; most logic, including the service over a real socket,
@@ -168,7 +127,7 @@ start-at-boot is really on (it currently shows what was last saved in the app).
 
 ## Known gaps
 
-- Nothing in `airhop-winprobe` has run on Windows yet.
+- See "Not tested" under "Where we are right now" for what was not verified on Windows.
 - DHCP vendor-class hints (OS guess) depend on dnsmasq's `--log-dhcp` format; the parser is tolerant and only verified against a sample.
 - 4G/5G adapters should work as a source on Linux but were never tried.
 - GitHub Actions shows a harmless Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`;

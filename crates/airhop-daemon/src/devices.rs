@@ -282,6 +282,7 @@ impl DeviceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn live(mac: &str, rx: u64, tx: u64) -> LiveDevice {
@@ -409,8 +410,11 @@ mod tests {
             s.set_blocked(A, true, 51);
             s.flush();
         }
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         let mut s = DeviceStore::new(Some(path.clone()), Oui::none());
         let d = s.merge(&[], 60);
         assert_eq!((d[0].custom_name.as_deref(), d[0].blocked, d[0].total_rx, d[0].first_seen), (Some("Laptop"), true, 5, 50));

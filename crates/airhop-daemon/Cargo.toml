@@ -10,4 +10,30 @@ airhop-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ctrlc = { version = "3", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows = { version = "0.101.0", features = [
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
+    "Foundation",
+    "Networking",
+    "Foundation_Collections",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Rpc",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+] }

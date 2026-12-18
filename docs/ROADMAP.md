@@ -7,7 +7,8 @@
    block and history, device names, saved settings, hotspot-adapter choice, start at boot, plain-language errors, random first-run password, `.rpm`/`.deb` packages, launcher and icon.
 3. **Linux advanced:** QR code joining, wired router mode, bridged mode, repeater mode, per-device
    speed limits, gaming mode, IP range/DHCP options.
-4. **Windows port:** backend, service, `.exe` installer (Windows 10+).
+4. **Windows port — done (1.2.0):** Mobile Hotspot backend with a Windows Filtering Platform kill switch, Windows
+   service, named-pipe control channel, `.exe` installer (Windows 10+).
 5. **macOS port (12+):** best-effort backend, `.dmg`.
 
 All packages unsigned (document SmartScreen / Gatekeeper first-run steps).

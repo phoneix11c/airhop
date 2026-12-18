@@ -3,17 +3,21 @@ mod autostart;
 mod controller;
 mod devices;
 mod friendly;
+mod monitor;
 mod state_file;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod service;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod win;
 
 use airhop_core::args::parse_hotspot_args;
 use airhop_core::state::{Event, HotspotState};
 
 const USAGE: &str = "usage:
-  airhop-daemon --service [--socket PATH]   run as the privileged service (systemd)
+  airhop-daemon --service [--socket PATH]   run as the privileged service (systemd; on Windows: in this terminal, as administrator)
+  airhop-daemon --windows-service          (Windows) what the Windows service starts; not for typing
   airhop-daemon --list
   airhop-daemon --watch <iface>
   sudo airhop-daemon --start <hotspot options>   run once in the foreground (development)
@@ -28,6 +32,12 @@ fn main() {
         Some("--watch") if args.len() == 2 => watch(&args[1]),
         Some("--start") => start(&args[1..]),
         Some("--service") => service(&args[1..]),
+        #[cfg(windows)]
+        Some("--windows-service") => {
+            if let Err(e) = win::svc::run_dispatcher() {
+                eprintln!("error: this mode is only for the Windows Service Control Manager: {e}");
+            }
+        }
         #[cfg(target_os = "linux")]
         Some("--dump-nft") if args.len() == 4 || args.len() == 5 => {
             // dev tool: --dump-nft AP SRC running|blocked [mac,mac]
@@ -211,11 +221,87 @@ fn watch(iface: &str) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn list() {
+    for a in win::adapters::list_adapters() {
+        println!("{:<30} {:<9} link={:<5} ipv4={:<5}", a.name, format!("{:?}", a.kind), a.link_up, a.has_ipv4);
+    }
+}
+
+/// Dev tool: drive the real state machine from the real link monitor.
+#[cfg(windows)]
+fn watch(name: &str) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = name.to_string();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let n2 = name.clone();
+    std::thread::spawn(move || monitor::watch_with(|| win::adapters::link_up(&n2), tx, &stop, monitor::POLL_INTERVAL));
+    let mut st = HotspotState::Stopped.next(Event::Start).next(Event::Started);
+    println!("watching {name}; state = {st:?}");
+    for ev in rx {
+        st = st.next(ev);
+        println!("{ev:?} -> {st:?}");
+    }
+}
+
+/// Dev tool: run one hotspot in this (administrator) terminal until Ctrl-C, without the service.
+#[cfg(windows)]
+fn start(args: &[String]) {
+    use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
+    let mut cfg = match parse_hotspot_args(args) {
+        Ok(c) => c,
+        Err(e) => return eprintln!("error: {e}
+{USAGE}"),
+    };
+    if cfg.ap_adapter.is_empty() {
+        cfg.ap_adapter = win::adapters::list_adapters().into_iter().find(|a| a.supports_ap).map(|a| a.name).unwrap_or_default();
+    }
+    if let Err(e) = cfg.validate() {
+        return eprintln!("error: {e}");
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    ctrlc::set_handler(move || s.store(true, Ordering::Relaxed)).expect("signal handler");
+
+    let (tx, rx) = mpsc::channel();
+    let src = cfg.source_adapter.clone();
+    let up = win::adapters::link_up(&src);
+    let mon_stop = stop.clone();
+    std::thread::spawn(move || monitor::watch_with(|| win::adapters::link_up(&src), tx, &mon_stop, monitor::POLL_INTERVAL));
+
+    let mut backend = win::backend::WindowsBackend::new();
+    println!("starting \"{}\" sharing {} (Ctrl-C to stop)", cfg.ssid, cfg.source_adapter);
+    struct Console;
+    impl controller::Observer for Console {
+        fn state(&mut self, s: airhop_core::state::HotspotState) {
+            println!("[airhop] state: {s:?}");
+        }
+        fn notice(&mut self, _: Option<String>) {}
+        fn log(&mut self, m: &str) {
+            println!("[airhop] {m}");
+        }
+    }
+    let (_cmd_tx, cmd_rx) = mpsc::channel();
+    if let Err(e) = controller::run(&mut backend, &cfg, up, &rx, &cmd_rx, &stop, &mut Console, &[]) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    println!("stopped and cleaned up");
+}
+
+#[cfg(windows)]
+fn service(args: &[String]) {
+    if !args.is_empty() {
+        return eprintln!("{USAGE}");
+    }
+    win::svc::run_console();
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn list() { eprintln!("not implemented on this platform yet"); }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn watch(_: &str) { let _ = (Event::Start, HotspotState::Stopped); eprintln!("not implemented on this platform yet"); }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn start(_: &[String]) { let _ = parse_hotspot_args; eprintln!("not implemented on this platform yet"); }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn service(_: &[String]) { eprintln!("not implemented on this platform yet"); }

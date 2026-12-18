@@ -5,8 +5,7 @@ use crate::{
     autostart::Autostart,
     controller::{self, Command, Observer},
     devices::DeviceStore,
-    friendly,
-    linux::monitor,
+    friendly, monitor,
 };
 use airhop_core::{
     adapter::AdapterKind,
@@ -17,10 +16,13 @@ use airhop_core::{
     state::HotspotState,
 };
 use std::sync::mpsc::Sender;
+#[cfg(unix)]
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
     os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
     path::Path,
+};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, MutexGuard,
@@ -149,6 +151,8 @@ impl Service {
                     cfg.ap_adapter = a.name.clone();
                     Ok(())
                 }
+                None if cfg!(windows) => Err("No Wi-Fi adapter was found. Airhop needs a Wi-Fi adapter to host the hotspot                              (turn Wi-Fi on in Windows if it is off). A USB Wi-Fi adapter also works."
+                    .into()),
                 None => Err("No Wi-Fi adapter that can host a hotspot was found. Airhop needs a Wi-Fi adapter with access-point \
                              mode (check `iw list` for `* AP`). A USB Wi-Fi dongle that supports it also works."
                     .into()),
@@ -355,16 +359,16 @@ impl Service {
     }
 }
 
-fn send(stream: &mut UnixStream, resp: &Response) -> io::Result<()> {
+fn send(stream: &mut impl Write, resp: &Response) -> io::Result<()> {
     let mut line = serde_json::to_string(resp).map_err(io::Error::other)?;
     line.push('\n');
     stream.write_all(line.as_bytes())
 }
 
-fn serve_connection(svc: &Service, stream: UnixStream, peer: Peer, authz: &Authorizer) -> io::Result<()> {
-    stream.set_nonblocking(false)?;
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+/// Answers requests from one client until it disconnects. `reader` and `writer` are the two halves
+/// of the connection (a Unix socket or a Windows named pipe).
+pub fn serve_connection(svc: &Service, reader: impl Read, mut writer: impl Write, peer: Peer, authz: &Authorizer) -> io::Result<()> {
+    let mut reader = BufReader::new(reader);
     let mut line = String::new();
     loop {
         line.clear();
@@ -384,8 +388,16 @@ fn serve_connection(svc: &Service, stream: UnixStream, peer: Peer, authz: &Autho
     }
 }
 
+#[cfg(unix)]
+fn serve_unix_connection(svc: &Service, stream: UnixStream, peer: Peer, authz: &Authorizer) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let writer = stream.try_clone()?;
+    serve_connection(svc, stream, writer, peer, authz)
+}
+
 /// Creates and binds the control socket ourselves (development runs, or no systemd).
 /// World-connectable by design: access control is per request (see `auth`).
+#[cfg(unix)]
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -399,6 +411,7 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 /// Socket passed in by systemd socket activation (`LISTEN_FDS`, fd 3), if any. With activation
 /// systemd owns the socket and starts us on the first connection, so the user never has to
 /// start the service by hand.
+#[cfg(unix)]
 pub fn inherited_listener() -> Option<UnixListener> {
     use std::os::fd::FromRawFd;
     const SD_LISTEN_FDS_START: i32 = 3;
@@ -416,6 +429,7 @@ pub fn inherited_listener() -> Option<UnixListener> {
 }
 
 /// Accept loop. Returns when `stop` is set. The caller owns the socket file.
+#[cfg(unix)]
 pub fn serve(
     svc: Service,
     listener: UnixListener,
@@ -437,7 +451,7 @@ pub fn serve(
                 active.fetch_add(1, Ordering::Relaxed);
                 let (svc, authz, active) = (svc.clone(), authz.clone(), active.clone());
                 thread::spawn(move || {
-                    let _ = serve_connection(&svc, stream, peer, &authz);
+                    let _ = serve_unix_connection(&svc, stream, peer, &authz);
                     active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
@@ -448,7 +462,7 @@ pub fn serve(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::controller::tests::{adapter, cfg, Mock};

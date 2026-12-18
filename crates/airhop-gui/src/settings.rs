@@ -1,13 +1,8 @@
-//! Remembers the form between runs: `~/.config/airhop/settings.json`, readable only by the user
+//! Remembers the form between runs: `~/.config/airhop/settings.json` (Windows: `%APPDATA%\Airhop\settings.json`), readable only by the user
 //! (it includes the hotspot password, like NetworkManager's stored Wi-Fi secrets).
 
 use serde::{Deserialize, Serialize};
-use std::{
-    fs, io,
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
-};
+use std::{fs, io, io::Write, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -29,6 +24,14 @@ pub struct Settings {
     pub autostart: bool,
 }
 
+#[cfg(windows)]
+pub fn default_path() -> Option<PathBuf> {
+    // %APPDATA% is inside the user's profile, which other (non-administrator) users cannot read
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute())?;
+    Some(base.join("Airhop").join("settings.json"))
+}
+
+#[cfg(not(windows))]
 pub fn default_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -45,10 +48,21 @@ pub fn load_from(path: &PathBuf) -> Option<Settings> {
 pub fn save_to(path: &PathBuf, s: &Settings) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent directory"))?;
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
     // write to a temp file and rename, so a crash never leaves half a file
     let tmp = path.with_extension("json.tmp");
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
     f.write_all(serde_json::to_string_pretty(s).map_err(io::Error::other)?.as_bytes())?;
     f.sync_all()?;
     fs::rename(tmp, path)
@@ -76,8 +90,12 @@ mod tests {
         let s = Settings { ssid: "n".into(), password: "secret-pass".into(), source: Some("tun0".into()), hidden: true, dns_index: 3, ..Default::default() };
         save_to(&p, &s).unwrap();
         assert_eq!(load_from(&p), Some(s));
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         let _ = fs::remove_dir_all(p.parent().unwrap());
     }
 

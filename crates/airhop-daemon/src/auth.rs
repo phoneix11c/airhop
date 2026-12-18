@@ -2,16 +2,31 @@
 //! Read-only requests are open to everyone; Start/Stop go through polkit
 //! (`pkcheck`) against the caller's process. Root is always allowed.
 
+#[cfg(unix)]
 use airhop_core::ipc::POLKIT_ACTION;
+#[cfg(unix)]
 use std::{io, mem, os::fd::AsRawFd, os::unix::net::UnixStream, process::Command};
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub struct Peer {
     pub pid: i32,
     pub uid: u32,
 }
 
+/// On Windows the named pipe itself is the access control (only signed-in local users can open it,
+/// remote clients are rejected), so there is nothing more to know about the caller.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+pub struct Peer;
+
+#[cfg(windows)]
+pub fn windows_authorize_peer(_: &Peer) -> bool {
+    true
+}
+
 /// Kernel-verified credentials of the process that connected (SO_PEERCRED).
+#[cfg(unix)]
 pub fn peer_of(stream: &UnixStream) -> io::Result<Peer> {
     let mut cred: libc::ucred = unsafe { mem::zeroed() };
     let mut len = mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -33,16 +48,19 @@ pub fn peer_of(stream: &UnixStream) -> io::Result<Peer> {
 /// Field 22 of /proc/<pid>/stat (process start time), needed by pkcheck to
 /// make sure the pid was not recycled. The command name may contain spaces
 /// and parentheses, so parse after the *last* ')'.
+#[cfg(unix)]
 pub fn start_time(stat: &str) -> Option<u64> {
     let after = &stat[stat.rfind(')')? + 1..];
     // after ')' the fields start at #3 (state); starttime is #22 => index 19.
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
+#[cfg(unix)]
 pub fn polkit_authorize_peer(peer: &Peer) -> bool {
     polkit_authorize(peer)
 }
 
+#[cfg(unix)]
 pub fn polkit_authorize(peer: &Peer) -> bool {
     if peer.uid == 0 {
         return true;
@@ -62,7 +80,7 @@ pub fn polkit_authorize(peer: &Peer) -> bool {
         .unwrap_or(false) // pkcheck missing or failed => deny
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -51,10 +51,20 @@ impl std::fmt::Debug for HotspotConfig {
     }
 }
 
+#[cfg(not(windows))]
 pub fn valid_iface(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 15
         && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Windows adapter names are free text ("Wi-Fi", "Local Area Connection 2", "Ethernet (VPN)"). They only
+/// ever go to Windows APIs, never to a command line, but keep them tame anyway.
+#[cfg(windows)]
+pub fn valid_iface(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 64
+        && s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | '(' | ')' | '#' | '*'))
 }
 
 impl HotspotConfig {

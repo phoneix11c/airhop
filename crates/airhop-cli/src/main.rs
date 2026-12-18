@@ -3,7 +3,7 @@
 use airhop_core::{
     args::{parse_hotspot_args, HOTSPOT_OPTIONS},
     client::{default_socket, Client},
-    ipc::{Request, Response, StatusInfo, LINUX_SOCKET_PATH},
+    ipc::{Request, Response, StatusInfo},
     state::HotspotState,
 };
 use std::{
@@ -26,7 +26,8 @@ fn usage() -> String {
   forget MAC           remove a device that is not connected from the history
   block MAC            cut a device's internet access (it stays connected)
   unblock MAC          restore a device's internet access
-The socket defaults to {LINUX_SOCKET_PATH} (or $AIRHOP_SOCKET)."
+The socket defaults to {} (or $AIRHOP_SOCKET).",
+        default_socket()
     )
 }
 

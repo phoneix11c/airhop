@@ -4,7 +4,6 @@
 pub mod adapter;
 pub mod args;
 pub mod backend;
-#[cfg(unix)]
 pub mod client;
 pub mod config;
 pub mod device;
